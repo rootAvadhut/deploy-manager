@@ -142,8 +142,6 @@ npm run dev
 | `npm run check:live` | Read-only checks against real projects and servers. Each file in `tests/live` names the variables it needs. Set `LIVE_BUILDS` only for throwaway clones |
 | `npm run dist` | All checks, then the Windows installer in `dist` |
 
-If `npm run dev` says Electron is missing, run `node node_modules/electron/install.js` once.
-
 ## Limits
 
 - All apps in one Tomcat share one process. Every reload uses some memory that comes back only when Tomcat restarts.
