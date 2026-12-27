@@ -1,0 +1,28 @@
+appId: com.deploymanager.app
+productName: Deploy Manager
+directories: { output: dist, buildResources: build }
+files:
+  - out/**
+  - package.json
+  - '!**/*.{map,md,ts}'
+  - '!node_modules/better-sqlite3/{deps,src}/**'
+  - '!node_modules/better-sqlite3/prebuilds/{darwin,linux,linuxmusl,win32-arm64}*'
+# better-sqlite3 ships a ready-made binary, so no C++ compiler is needed.
+npmRebuild: false
+asarUnpack: ['**/*.node']
+electronLanguages: [en-US]
+win:
+  target: [{ target: nsis, arch: [x64] }]
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Deploy-Manager-Setup-${version}.${ext}
+# Nobody can start the installed app as plain Node, or swap its code, to reach the saved passwords.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
