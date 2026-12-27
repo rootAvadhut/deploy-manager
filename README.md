@@ -20,21 +20,11 @@ It works with Docker Compose services, Tomcat web apps, systemd services and you
 | Download from a real Google Drive link | **Not tested** |
 | Gradle projects | Detected, but a build was **never tried on a real one** |
 
-## Build and install
+## Install
 
-You need Windows, Git, and Node.js 22.12 or 24.
+Download `Deploy-Manager-Setup-<version>.exe` from the [latest release](https://github.com/rootAvadhut/deploy-manager/releases/latest) and run it. Windows may show a SmartScreen warning because the installer is not signed. GitHub builds it from the public code and shows its SHA-256 checksum next to the file.
 
-```powershell
-npm install
-```
-
-```powershell
-npm run dist
-```
-
-Then run the installer from the `dist` folder. Windows may show a SmartScreen warning because the installer is not signed.
-
-To build your projects, the PC also needs a JDK and Maven. The app finds them by itself. You can choose others in Settings.
+You need 64-bit Windows and Git. To build your projects, the PC also needs a JDK and Maven. The app finds them by itself. You can choose others in Settings.
 
 ## First use
 
@@ -130,6 +120,12 @@ Many Dockerfiles copy the JAR into the image. A plain restart would start the ol
 Passwords and key passphrases are encrypted by Windows for your user account. Private key files stay where they are. Only their path is stored.
 
 ## Develop
+
+You need Node.js 22.12 or 24.
+
+```powershell
+npm install
+```
 
 ```powershell
 npm run dev
