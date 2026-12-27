@@ -3,7 +3,7 @@ import { buildNameFor } from '../src/main/core/tomcat'
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { copiedArtifacts } from '../src/main/core/docker'
-import { fingerprintOf } from '../src/main/core/ssh'
+import { fingerprintOf, attemptsFor, refusedLogin } from '../src/main/core/ssh'
 import { knownFingerprints } from '../src/main/core/sshHome'
 import { matchModule, type ModuleView } from '../src/main/core/stack'
 import { appAnswers, readServerXml, readTomcatLine, tomcatOf, type TomcatWatch, stoppedSiblings } from '../src/main/core/tomcat'
@@ -119,5 +119,21 @@ describe('Names of new WARs', () => {
     expect(buildNameFor(uploaded, { size: 9, springProfile: 'clientone' })).toBe('crm-build-clientone')
     expect(buildNameFor(uploaded, { size: 1, springProfile: 'clientone' })).toBe('crm-build-client-one')
     expect(buildNameFor(uploaded, { size: 1, springProfile: 'other' })).toBeNull()
+  })
+})
+
+describe('Login with and without a key', () => {
+  it('tries only what the server accepts', () => {
+    expect(attemptsFor('PASSWORD', ['publickey', 'password'])).toEqual(['password'])
+    expect(attemptsFor('PASSWORD', ['publickey', 'keyboard-interactive'])).toEqual(['keyboard-interactive'])
+    expect(attemptsFor('PASSWORD', ['publickey'])).toEqual([])
+    expect(attemptsFor('KEY', ['password'])).toEqual([])
+    expect(attemptsFor('AGENT', ['publickey'])).toEqual(['agent'])
+  })
+  it('says what to do when the login cannot work', () => {
+    expect(refusedLogin('PASSWORD', ['publickey'])).toMatchObject({ message: expect.stringMatching(/only SSH keys/), hint: expect.stringMatching(/ssh-keygen/) })
+    expect(refusedLogin('PASSWORD', ['password']).hint).toMatch(/username and the password/)
+    expect(refusedLogin('KEY', ['password']).message).toMatch(/does not accept SSH keys/)
+    expect(refusedLogin('KEY', ['publickey', 'password']).hint).toMatch(/authorized_keys/)
   })
 })

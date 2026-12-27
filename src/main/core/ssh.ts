@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
-import type { Server } from '@shared/types'
+import { Client, type AuthenticationType, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import type { AuthMethod, Server } from '@shared/types'
 import { CancelledError, messageOf, UserError } from './errors'
 
 export const fingerprintOf = (key: Buffer): string => `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`
@@ -32,9 +32,26 @@ export interface ExecOptions {
 
 const KEEP = 4 * 1024 * 1024
 
+/** What each kind of login tries, in order. The server must accept the method next to it. */
+const ATTEMPTS: Record<AuthMethod, readonly (readonly [AuthenticationType, string])[]> = {
+  PASSWORD: [['password', 'password'], ['keyboard-interactive', 'keyboard-interactive']],
+  KEY: [['publickey', 'publickey']],
+  AGENT: [['agent', 'publickey']]
+}
+export const attemptsFor = (method: AuthMethod, accepted: readonly string[]): AuthenticationType[] => ATTEMPTS[method].filter(([, needed]) => accepted.includes(needed)).map(([attempt]) => attempt)
+
+export function refusedLogin(method: AuthMethod, accepted: readonly string[]): LoginRefusedError {
+  const possible = attemptsFor(method, accepted).length > 0
+  if (method === 'PASSWORD') return possible
+    ? new LoginRefusedError('The server refused the login.', 'Check the username and the password. Some servers never let root log in with a password.')
+    : new LoginRefusedError('This server accepts only SSH keys, so the password was not sent.', 'If you have no key, run ssh-keygen -t ed25519 in a terminal and send the new .pub file to your server admin. Then edit the server and choose Private key file.')
+  return possible
+    ? new LoginRefusedError(method === 'KEY' ? 'The server does not know this key.' : 'The server knows no key of the Windows SSH agent.', 'Check the username. Ask your server admin to add your .pub file to authorized_keys, or edit the server and log in with a password.')
+    : new LoginRefusedError('This server does not accept SSH keys.', 'Edit the server and log in with a password.')
+}
+
 function explain(error: Error & { level?: string; code?: string }): UserError {
   if (error instanceof UserError) return error
-  if (error.level === 'client-authentication') return new LoginRefusedError('The server refused the login.', 'Check the username and the password or key.')
   if (error.code === 'ENOTFOUND') return new UserError('The server name could not be found.', 'Check the host name and your VPN.')
   if (error.code === 'ECONNREFUSED') return new UserError('The server refused the connection.', 'Check the SSH port.')
   if (error.level === 'client-timeout' || error.code === 'ETIMEDOUT') return new UserError('The server did not answer in time.', 'Check the address, the firewall and your VPN.')
@@ -67,6 +84,15 @@ export class SshSession {
     return new Promise((resolve, reject) => {
       const client = new Client()
       let refused: HostKeyError | null = null
+      let accepted: readonly string[] | null = null
+      let attempts: AuthenticationType[] = []
+      // The first attempt carries no login at all. The server answers with what it accepts, and only that is tried.
+      config.authHandler = (left, _partial, next) => {
+        if (!left) return next('none')
+        if (!accepted) attempts = attemptsFor(server.authMethod, accepted = left)
+        // false means that nothing is left to try. The types of ssh2 do not know it.
+        next(attempts.shift() ?? false as never)
+      }
       // Runs before the password or key is used, so an unknown server never receives them.
       config.hostVerifier = (key: Buffer): boolean => {
         const seen = fingerprintOf(key)
@@ -76,7 +102,7 @@ export class SshSession {
       }
       client.on('keyboard-interactive', (_name, _instructions, _language, prompts, finish) => finish(prompts.map((prompt) => (prompt.echo ? '' : secret ?? ''))))
       client.once('ready', () => { client.removeListener('error', failed); resolve(new SshSession(client, server)) })
-      const failed = (error: Error): void => { client.end(); reject(refused ?? explain(error)) }
+      const failed = (error: Error & { level?: string }): void => { client.end(); reject(refused ?? (error.level === 'client-authentication' ? refusedLogin(server.authMethod, accepted ?? []) : explain(error))) }
       client.on('error', failed)
       try { client.connect(config) }
       catch (error) {

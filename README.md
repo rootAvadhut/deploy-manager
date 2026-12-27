@@ -29,7 +29,7 @@ You need 64-bit Windows and Git. To build your projects, the PC also needs a JDK
 ## First use
 
 1. **Projects:** press Scan a folder, choose the folder with your clones, then tick the ones you want. Nothing in them is changed.
-2. **Servers:** press Add server and paste your SSH command, for example `ssh -p 22 root@10.0.0.1`. The key your normal `ssh` command uses is filled in. Keep Production if real clients use the server.
+2. **Servers:** press Add server and paste your SSH command, for example `ssh -p 22 root@10.0.0.1`. The key your normal `ssh` command uses is filled in. Without a key you log in with a password. If the server accepts only keys, the app says so and does not send the password. Keep Production if real clients use the server.
 3. **Deployment Profiles:** press Set up from server, choose what runs there and the clone that builds it. A Docker stack creates one profile per service. A Tomcat app creates one profile, and you check its name and upload folder.
 4. **Build Manager:** choose the clone, one or more services and the destination, then press Build & Deploy.
 

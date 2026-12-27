@@ -31,7 +31,7 @@ export function Servers(): ReactNode {
   return <>
     <PageHeader title="Servers"><Button look="primary" onClick={add}>Add server</Button></PageHeader>
     <Problem text={error} />
-    {data?.length === 0 && <Empty title="No servers yet" action={<Button look="primary" onClick={add}>Add server</Button>}>Add the Linux server you deploy to. Your SSH key is used where it is, and a password is encrypted by Windows.</Empty>}
+    {data?.length === 0 && <Empty title="No servers yet" action={<Button look="primary" onClick={add}>Add server</Button>}>Add the Linux server you deploy to. You can log in with an SSH key or with a password. The key stays where it is, and the password is encrypted by Windows.</Empty>}
     {data && data.length > 0 && (
       <table>
         <thead><tr><th>Server</th><th>Address</th><th>Login</th><th>Identity</th><th><span className="hidden">Actions</span></th></tr></thead>
@@ -129,7 +129,7 @@ function ServerForm({ initial, keyPath, saved, onClose, onSaved }: { initial: Se
         <Field label="Host or IP"><input value={form.host} onChange={(event) => set('host', event.target.value.trim())} /></Field>
         <Field label="SSH port"><input type="number" min={1} max={65535} value={form.port} onChange={(event) => set('port', Number(event.target.value))} /></Field>
         <Field label="Username"><input autoComplete="off" value={form.username} onChange={(event) => set('username', event.target.value)} /></Field>
-        <Field label="Login with"><select value={form.authMethod} onChange={(event) => { const authMethod = event.target.value as ServerInput['authMethod']; setForm((current) => ({ ...current, authMethod, privateKeyPath: current.privateKeyPath ?? (authMethod === 'KEY' ? keyPath : null) })); setSecret('') }}>
+        <Field label="Login with" help={keyPath || form.authMethod === 'AGENT' ? undefined : form.authMethod === 'KEY' ? 'No SSH key was found on this PC. Choose a key file, or log in with a password.' : 'No SSH key was found on this PC, so you log in with the password of this user.'}><select value={form.authMethod} onChange={(event) => { const authMethod = event.target.value as ServerInput['authMethod']; setForm((current) => ({ ...current, authMethod, privateKeyPath: current.privateKeyPath ?? (authMethod === 'KEY' ? keyPath : null) })); setSecret('') }}>
           <option value="PASSWORD">Password</option><option value="KEY">Private key file</option><option value="AGENT">Windows SSH agent</option></select></Field>
         {form.authMethod === 'KEY' && <Field label="Private key file" wide help={form.privateKeyPath === keyPath && keyPath ? 'The key your normal ssh command uses. It is read from this file and never copied.' : 'An OpenSSH key. PuTTY .ppk files may need converting in PuTTYgen.'}>
           <input readOnly placeholder="Click to choose" value={form.privateKeyPath ?? ''} onClick={() => void act(async () => { const path = await api.pickFile(); if (path) set('privateKeyPath', path) })} /></Field>}
