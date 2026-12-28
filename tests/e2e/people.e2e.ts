@@ -40,9 +40,22 @@ async function newPerson(options: { answerMinutes?: number } = {}): Promise<Pers
       const run = await build([billing], release)
       while (run.artifactChoices.length === 0 && run.status === 'RUNNING') await sleep(100)
       expect(run.artifactChoices.length, `${run.error}`).toBe(2)
+      // The app tells the server that it waits. Until then it would still write to the lock.
+      for (let turn = 0; !asRoot(`cat ${LOCK}`).includes(' ANSWER'); turn++) { expect(turn, 'the stage is on the server').toBeLessThan(50); await sleep(100) }
       return { run, answer: () => app.runs.chooseArtifact(run.id, run.artifactChoices[0]!.path) }
     }
   }
+}
+
+/** Runs one line in the main process of the app. */
+async function inMain(expression: string): Promise<void> {
+  const [target] = await fetch('http://127.0.0.1:9334/json').then((found) => found.json() as Promise<{ webSocketDebuggerUrl: string }[]>)
+  const socket = new WebSocket(target!.webSocketDebuggerUrl)
+  await new Promise((done) => socket.addEventListener('open', done))
+  const said = new Promise<string>((done) => { socket.addEventListener('message', ({ data }) => done(String(data))); socket.addEventListener('close', () => done('')) })
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, includeCommandLineAPI: true } }))
+  expect(await said).not.toContain('exceptionDetails')
+  socket.close()
 }
 
 let a: Person
@@ -56,7 +69,7 @@ describe('Person A and person B work on one server', () => {
   beforeAll(async () => {
     // Person B uses the real app window, with its own data and its own clone.
     const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env
-    app = spawn('xvfb-run', ['-a', 'node_modules/electron/dist/electron', '.', '--no-sandbox', '--remote-debugging-port=9333'], { env: { ...env, ComSpec, XDG_CONFIG_HOME: tempDir() }, stdio: 'inherit', detached: true })
+    app = spawn('xvfb-run', ['-a', 'node_modules/electron/dist/electron', '.', '--no-sandbox', '--remote-debugging-port=9333', '--inspect=9334'], { env: { ...env, ComSpec, XDG_CONFIG_HOME: tempDir() }, stdio: 'inherit', detached: true })
     window = await openWindow()
     await window.api('settingsSave', { ...(await window.api('settingsGet')), mavenHome })
     const [project] = await window.api('projectsRegister', [clone()])
@@ -111,16 +124,15 @@ describe('Person A and person B work on one server', () => {
     expect(locks()).toBe('')
   })
 
-  it('stops the build of a closed app and gives its service free', async () => {
+  it('gives its service free when the app is closed during a run', async () => {
     await window.click('Build & Deploy')
     await window.until('check before you continue')
     await window.click('Build & Deploy')
     for (let turn = 0; !locks(); turn++) { expect(turn, 'the service is reserved').toBeLessThan(100); await sleep(100) }
-    // The question of the app itself has no window that a script can use, so this only stops the run like that answer does.
-    const [running] = await window.api('runsList')
-    await window.api('runsCancel', running.id)
-    await window.until('Cancelled')
-    expect(locks()).toBe('')
+    // A script cannot press the button of a Windows question, so only its answer is given here. Everything after it is the real app.
+    await inMain("require('electron').dialog.showMessageBoxSync = () => 1; require('electron').BrowserWindow.getAllWindows()[0].close()")
+    for (let turn = 0; app.exitCode === null; turn++) { expect(turn, 'the app closes').toBeLessThan(100); await sleep(100) }
+    expect(locks(), 'nobody has to wait ten minutes').toBe('')
     expect(await answer(BILLING)).toBe('two')
   })
 })

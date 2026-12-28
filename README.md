@@ -122,15 +122,28 @@ You can cancel until step 7. After that the run finishes, so the server is not l
 
 ### Several people on one server
 
-Everyone installs the app on their own PC and uses their own key. Reading logs and deploying different services at the same time is fine.
+Everyone installs the app on their own PC and uses their own key. Reading logs, checking the status and deploying different services at the same time is always possible.
 
-During a deployment or Roll back the app locks the live file for other people who use this app. They see who is changing it, and nothing is touched. The lock is a small file next to the live one, for example `.deploy-manager-orders.jar.lock`. It holds the Windows user name and the PC name, and it is deleted at the end.
+A service can be changed by only one person at a time. The app reserves it as soon as somebody presses **Build & Deploy**, before the build starts. Other people see this in Build Manager when they choose the project:
 
-- **Everyone needs version 0.2.3 or newer.** Older versions do not know the lock.
-- **An app was closed in the middle:** the lock ends by itself after 10 minutes. The same PC can go on at once.
-- **Somebody deploys by hand:** the lock cannot stop them. The app replaces the live file only if it is still the one it backed up, so a file copied by hand before that moment is not overwritten.
+| Person A | What person B sees for this service |
+|---|---|
+| Builds it | "anna@PC-7 is building this to deploy it, started 13:05" |
+| Has to choose a file | "anna@PC-7 is building this, and their app waits for an answer from them" |
+| Deploys other services first | "anna@PC-7 deploys this soon, after other services" |
+| Deploys it | "anna@PC-7 is deploying this, started 13:05" |
+| Is finished | "anna@PC-7 is finished with it. Make sure that your code has their change before you deploy." |
+
+Person B cannot deploy this service in the meantime, but can leave it out and deploy the others. The page looks again every 5 seconds.
+
+- **Everyone needs version 0.2.4 or newer** to see this. Version 0.2.3 is refused, but only when its deployment starts. Older versions know nothing about it.
+- **An app was closed during a build:** the service is free at once. When a PC was switched off, or the app was closed while it replaced the live file, it is free after 10 minutes. The same PC can go on at once.
+- **A PC was asleep during a build:** it does not deploy when its reservation has ended, because somebody else may have deployed since.
+- **Somebody deploys by hand:** the app cannot stop them. It replaces the live file only if it is still the one from the start of the run.
 - **Roll back and Deployment History** are on the PC that deployed. Other people do not see them in their app.
-- **Servers without the `flock` command** cannot be locked. The deployment log then says so.
+- **Servers without the `flock` command** cannot reserve anything. The deployment log then says so.
+
+The reservation is a small file next to the live one, for example `.deploy-manager-orders.jar.lock`. It holds the Windows user name, the PC name and what is going on, and it is deleted at the end.
 
 ### Why it does not use `docker compose restart`
 
