@@ -2,8 +2,13 @@
 # Turns the throwaway Linux machine of a GitHub workflow into a server like the ones people deploy to.
 # usage: sudo -E tests/e2e/server.sh login|docker|tomcat|systemd <folder with the built apps>
 set -euo pipefail
-[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo 'This changes logins and services, so it only runs on a throwaway GitHub machine.'; exit 1; }
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "::error::This changes logins and services, so it only runs on a throwaway GitHub machine, not here (${GITHUB_ACTIONS:-}, ${RUNNER_ENVIRONMENT:-})."; exit 1; }
 part=$1 apps=$2
+# The log of a run needs an account to read, so the reason of a failure also goes on its page.
+set -E
+log=$(mktemp)
+exec > >(tee "$log") 2>&1
+trap 'line=$LINENO command=$BASH_COMMAND; sleep 1; echo "::error title=Line $line::$command%0A$(tail -n 25 "$log" | sed "s/%/%25/g" | sed -z "s/\n/%0A/g")"' ERR
 
 answers() { # url, expected text
   for _ in $(seq 60); do [ "$(curl -s -m 5 "$1")" = "$2" ] && return; sleep 2; done
