@@ -15,6 +15,7 @@ It works with Docker Compose services, Tomcat web apps, systemd services and you
 | Creating a key after a login with a password | Tested on test servers, and in the installed app |
 | Docker Compose, Tomcat 9 and systemd: deployment, automatic rollback and Roll back | Tested on test servers |
 | Two services in one run, and a connection lost during a restart | Tested on test servers with Docker Compose |
+| Two people on the same server at the same time | Tested on test servers with two copies of the app |
 | Installing a new version over an old one | Tested on Windows, from 0.2.0. Settings, projects, servers, profiles and the saved password stay |
 | Docker deployment on a live server | Worked once |
 | Tomcat or systemd deployment, automatic rollback and Roll back on a live server | **Never run** |
@@ -118,6 +119,18 @@ Several services run one after the other. A failure stops the rest.
 | The server stays unreachable | Changes nothing more and says that the state is not known |
 
 You can cancel until step 7. After that the run finishes, so the server is not left half changed.
+
+### Several people on one server
+
+Everyone installs the app on their own PC and uses their own key. Reading logs and deploying different services at the same time is fine.
+
+During a deployment or Roll back the app locks the live file for other people who use this app. They see who is changing it, and nothing is touched. The lock is a small file next to the live one, for example `.deploy-manager-orders.jar.lock`. It holds the Windows user name and the PC name, and it is deleted at the end.
+
+- **Everyone needs version 0.2.3 or newer.** Older versions do not know the lock.
+- **An app was closed in the middle:** the lock ends by itself after 10 minutes. The same PC can go on at once.
+- **Somebody deploys by hand:** the lock cannot stop them. The app replaces the live file only if it is still the one it backed up, so a file copied by hand before that moment is not overwritten.
+- **Roll back and Deployment History** are on the PC that deployed. Other people do not see them in their app.
+- **Servers without the `flock` command** cannot be locked. The deployment log then says so.
 
 ### Why it does not use `docker compose restart`
 
