@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { LogLine, RunState } from '@shared/types'
+import type { Holder, LogLine, RunState } from '@shared/types'
 import { api, on, textOf } from './client'
 
 /** Loads data, and keeps showing the last result while it reloads. */
@@ -56,6 +56,50 @@ export function RunsProvider({ children }: { children: ReactNode }): ReactNode {
 
   const lines = useCallback((runId: string) => logs.current.get(runId) ?? [], [])
   return <RunsContext.Provider value={{ runs, lines, finished }}>{children}</RunsContext.Provider>
+}
+
+const LOOK_MS = 5_000
+const LOOK_AFTER_PROBLEM_MS = 30_000
+export interface Others {
+  /** Who is changing which service now, by profile. */
+  holders: Record<number, Holder>
+  /** Who has just finished with a service while it was on the screen. */
+  finished: Record<number, string>
+  problem: string | null
+  lookAgain(): void
+}
+const NOBODY: Omit<Others, 'lookAgain'> = { holders: {}, finished: {}, problem: null }
+/** Keeps looking who else is changing these services, as long as they are on the screen. The server refuses a second person in any case. */
+export function useOthers(profileIds: number[]): Others {
+  const [others, setOthers] = useState(NOBODY)
+  const [turn, setTurn] = useState(0)
+  const key = profileIds.join()
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let open = true
+    setOthers(NOBODY)
+    const look = async (): Promise<void> => {
+      let next: number | null = LOOK_MS
+      if (!document.hidden) {
+        const { holders, problem, retry } = await api.profilesHolders(profileIds).catch((error: unknown) => ({ holders: {}, problem: textOf(error), retry: false }))
+        if (!open) return
+        setOthers((before) => {
+          // Without an answer from the server nobody can say who is finished.
+          if (problem) return { ...before, holders, problem }
+          const finished = { ...before.finished }
+          for (const [id, { who }] of Object.entries(before.holders)) finished[Number(id)] = who
+          for (const id of Object.keys(holders)) delete finished[Number(id)]
+          return { holders, finished, problem }
+        })
+        if (problem) next = retry ? LOOK_AFTER_PROBLEM_MS : null
+      }
+      if (next !== null) timer = setTimeout(() => void look(), next)
+    }
+    if (profileIds.length > 0) void look()
+    return () => { open = false; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, turn])
+  return { ...others, lookAgain: () => setTurn((n) => n + 1) }
 }
 
 export type Page = 'dashboard' | 'projects' | 'build' | 'received' | 'servers' | 'profiles' | 'logs' | 'history' | 'settings'

@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check as Tick, Copy, Minus, TriangleAlert, X } from 'lucide-react'
-import type { DeployPreview, LiveComparison, LogLine, RunState, RunStep } from '@shared/types'
+import type { DeployPreview, DeploymentProfile, LiveComparison, LogLine, RunState, RunStep } from '@shared/types'
 import { stampedName } from '@shared/names'
-import { api, megabytes, textOf, when } from '../lib/client'
-import { useAction, useData, useRuns, useShell } from '../lib/hooks'
+import { api, doing, megabytes, textOf, when } from '../lib/client'
+import { useAction, useData, useOthers, useRuns, useShell, type Others } from '../lib/hooks'
 import { Button, Check, Dialog, EnvironmentTag, Field, Problem, StatusTag } from './ui'
 
 const marks = { SUCCESS: <Tick size={13} />, WARNING: <TriangleAlert size={12} />, FAILED: <X size={13} />, SKIPPED: <Minus size={13} />, RUNNING: null, PENDING: null }
@@ -135,6 +135,28 @@ function Changes({ found }: { found: LiveComparison }): ReactNode {
   </section>
 }
 
+export const isHeld = (others: Others, profiles: DeploymentProfile[]): boolean => profiles.some((profile) => others.holders[profile.id])
+
+/** Who else is working on the chosen services, and what to do about it. */
+export function OtherPeople({ others, profiles, onLeaveOut }: { others: Others; profiles: DeploymentProfile[]; onLeaveOut?(held: DeploymentProfile[]): void }): ReactNode {
+  const held = profiles.filter((profile) => others.holders[profile.id])
+  const done = profiles.filter((profile) => others.finished[profile.id])
+  const nameOf = (profile: DeploymentProfile): string => profile.modulePath || profile.name
+  if (others.problem) return <p className="muted">Cannot check whether somebody else is deploying: {others.problem} <button type="button" className="link" onClick={others.lookAgain}>Check again</button></p>
+  return <>
+    {held.length > 0 && <section className="doubts" role="status">
+      <h3>Somebody else is working on {held.length === 1 ? 'this service' : 'these services'}</h3>
+      <ul>{held.map((profile) => <li key={profile.id}><strong>{nameOf(profile)}</strong>: {doing(others.holders[profile.id]!)}.</li>)}</ul>
+      <p>You can deploy {held.length === 1 ? 'it' : 'them'} when they are finished. This page notices it by itself. Other services, logs and status work as usual.</p>
+      {onLeaveOut && held.length < profiles.length && <div><Button onClick={() => onLeaveOut(held)}>Leave {held.length === 1 ? nameOf(held[0]!) : 'these'} out</Button></div>}
+    </section>}
+    {done.length > 0 && <section className="doubts" role="status">
+      <ul>{done.map((profile) => <li key={profile.id}><strong>{nameOf(profile)}</strong>: {others.finished[profile.id]} is finished with it.</li>)}</ul>
+      <p>Make sure that your code has their change before you deploy. Otherwise you remove it from the live site.</p>
+    </section>}
+  </>
+}
+
 export function ConfirmDeploy({ profileIds, buildId = null, source, doubt = null, action, onCancel, onConfirm }: {
   /** `buildId` is a stored file, which is compared with the live one here. Without it the clone is built first. `doubt` is something already known about the file. */
   profileIds: number[]; buildId?: number | null; source: ReactNode; doubt?: string | null; action: 'Build & Deploy' | 'Deploy' | 'Roll back'; onCancel(): void
@@ -142,13 +164,17 @@ export function ConfirmDeploy({ profileIds, buildId = null, source, doubt = null
 }): ReactNode {
   const { data, error } = useData<DeployPreview>(() => api.profilesPreview(profileIds, buildId), [profileIds.join(), buildId])
   const { data: found, error: notCompared, loading, reload } = useData(async () => (buildId === null ? null : api.buildsCompare(buildId, profileIds[0]!)), [profileIds.join(), buildId])
+  const others = useOthers(profileIds)
+  // What was compared is old as soon as the other person is finished.
+  const freed = Object.keys(others.finished).length
+  useEffect(() => { if (freed > 0) void reload() }, [freed, reload])
   const [phrase, setPhrase] = useState('')
   const [checked, setChecked] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const doubts = [...(doubt ? [doubt] : []), ...(found?.doubts ?? [])]
   const compared = buildId === null || (found !== null && !loading && !notCompared && !found.problem && (doubts.length === 0 || checked))
-  const ready = compared && data !== null && (data.confirmationPhrase === null || phrase.trim() === data.confirmationPhrase)
+  const ready = compared && data !== null && !isHeld(others, data.profiles) && (data.confirmationPhrase === null || phrase.trim() === data.confirmationPhrase)
   const confirm = async (): Promise<void> => {
     setBusy(true)
     try { await onConfirm(data?.confirmationPhrase ? phrase : null, found?.liveSha256 ?? null) }
@@ -163,6 +189,7 @@ export function ConfirmDeploy({ profileIds, buildId = null, source, doubt = null
     </>}>
       <Problem text={error ?? failure} />
       {data && first && <>
+        <OtherPeople others={others} profiles={data.profiles} />
         <dl className={`manifest ${production ? 'production' : first.environment.toLowerCase()}`}>
           <dt>Replaces</dt><dd><strong>{data.profiles.map((profile) => profile.composeService ?? profile.systemdService ?? profile.remoteFileName).join(', ')}</strong>{first.composeProject && ` in stack ${first.composeProject}`}</dd>
           <dt>On</dt><dd><strong>{data.server.name}</strong> ({data.server.host}) <EnvironmentTag value={production ? 'PRODUCTION' : first.environment} /></dd>
@@ -181,7 +208,7 @@ export function ConfirmDeploy({ profileIds, buildId = null, source, doubt = null
           <ul>{doubts.map((item) => <li key={item}>{item}</li>)}</ul>
           <Check label={`I checked ${doubts.length === 1 ? 'this' : 'all of this'}. The file is right for ${first.name}.`} checked={checked} onChange={setChecked} />
         </div>}
-        {!found?.problem && <p>{data.profiles.length > 1 ? 'The services are replaced one at a time, in this order. Each one is offline while it restarts. If one fails, it is put back and the rest are not started.' : 'The service is offline while it restarts. Make sure nobody else is deploying it now.'} {action === 'Roll back' ? 'Only the file goes back. Changes in the database stay.' : 'A rollback brings back the old file, but not the old database.'}</p>}
+        {!found?.problem && <p>{data.profiles.length > 1 ? 'The services are replaced one at a time, in this order. Each one is offline while it restarts. If one fails, it is put back and the rest are not started.' : 'The service is offline while it restarts. Make sure that nobody is deploying it by hand now.'} {action === 'Roll back' ? 'Only the file goes back. Changes in the database stay.' : 'A rollback brings back the old file, but not the old database.'}</p>}
         {action !== 'Roll back' && data.warnings.length > 0 && <ul className="warnings">{data.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
         {data.confirmationPhrase && !found?.problem && <Field label={`This is production. Type "${data.confirmationPhrase}" to confirm`} wide><input autoFocus={buildId === null} value={phrase} onChange={(event) => setPhrase(event.target.value)} /></Field>}
       </>}

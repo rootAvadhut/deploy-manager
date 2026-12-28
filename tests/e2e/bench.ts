@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished } from 'vitest'
-import type { DeploymentProfile, LogUpdate, ProfileInput, RunState, Server, ServerInput } from '@shared/types'
+import type { DeploymentProfile, Holder, LogUpdate, ProfileInput, RunState, Server, ServerInput } from '@shared/types'
 import { inspectProject } from '../../src/main/core/discovery'
+import { HolderWatch } from '../../src/main/core/holders'
 import { LogWatcher } from '../../src/main/core/logs'
 import { RunManager } from '../../src/main/core/runs'
 import { HostKeyError, SshSession } from '../../src/main/core/ssh'
@@ -18,6 +20,17 @@ export const sleep = (ms: number): Promise<void> => new Promise((resolve) => set
 export const asRoot = (command: string): string => execFileSync('sudo', ['sh', '-c', command], { encoding: 'utf8' }).trim()
 export const answer = async (url: string): Promise<string> => (await fetch(url)).text()
 
+export const projectFolder = join(import.meta.dirname, 'project')
+/** Lets the app start Maven here. Only the way a .cmd file is started differs on Linux. Maven itself, the build and the deployment are real. */
+export function mavenTools(): { mavenHome: string; ComSpec: string } {
+  const tools = join(apps, 'tools')
+  mkdirSync(join(tools, 'bin'), { recursive: true })
+  writeFileSync(join(tools, 'bin', 'mvn.cmd'), '#!/bin/sh\nexec mvn "$@"\n')
+  writeFileSync(join(tools, 'cmd'), '#!/bin/sh\nline=${5#\\"}\neval "exec ${line%\\"}"\n')
+  for (const file of ['bin/mvn.cmd', 'cmd']) chmodSync(join(tools, file), 0o755)
+  return { mavenHome: tools, ComSpec: join(tools, 'cmd') }
+}
+
 export const serverInput = (changes: Partial<ServerInput> = {}): ServerInput =>
   ({ name: 'Test server', host: 'localhost', port: 2222, username: 'root', authMethod: 'PASSWORD', privateKeyPath: null, defaultDirectory: null, environment: 'DEVELOPMENT', useSudo: false, ...changes })
 
@@ -32,15 +45,15 @@ export async function trusted(store: Store, input: ServerInput, secret: string |
 export type Bench = Awaited<ReturnType<typeof bench>>
 
 /** The real engine of the app with its own database, connected to the test server. */
-export async function bench(input: ServerInput, secret: string | null) {
+export async function bench(input: ServerInput, secret: string | null, { folder = projectFolder, answerMinutes = 10 } = {}) {
   const dataDir = tempDir()
   const store = new Store(openDatabase(join(dataDir, 'test.db')))
   const server = await trusted(store, input, secret)
-  const project = store.saveProject(await inspectProject(join(import.meta.dirname, 'project')))
+  const project = store.saveProject(await inspectProject(folder))
   const connect = (): Promise<SshSession> => SshSession.connect(server, secret)
   let hook: { step: string; action(): void } | null = null
   const runs = new RunManager({
-    store, dataDir, secretFor: () => secret,
+    store, dataDir, secretFor: () => secret, answerMinutes,
     emit: (_event, payload) => {
       if (!hook || !('steps' in payload) || !payload.steps.some((step) => step.key === hook!.step && step.status === 'RUNNING')) return
       const { action } = hook
@@ -48,6 +61,8 @@ export async function bench(input: ServerInput, secret: string | null) {
       action()
     }
   })
+
+  const watch = new HolderWatch({ store, connect })
 
   const finished = async (run: RunState, status: RunState['status']): Promise<RunState> => {
     while (runs.active) await sleep(200)
@@ -70,6 +85,12 @@ export async function bench(input: ServerInput, secret: string | null) {
     /** Compares with the live file first, because the screen does the same. */
     deploy: async (build: number, profile: DeploymentProfile): Promise<RunState> => runs.startDeploy(build, profile.id, null, (await runs.compare(build, profile.id)).liveSha256),
     rollback: async (): Promise<RunState> => finished(await runs.startRollback(store.deployments().find((item) => item.canRollback)!.id, null), 'SUCCESS'),
+    /** Who else is changing these services now, like the screen asks it. */
+    others: async (...profiles: DeploymentProfile[]): Promise<Record<number, Holder>> => {
+      const { holders, problem } = await watch.look(profiles)
+      expect(problem).toBeNull()
+      return holders
+    },
     /** Opens the live log of a service until the test ends. */
     watch: (profile: DeploymentProfile): string[] => {
       const lines: string[] = []

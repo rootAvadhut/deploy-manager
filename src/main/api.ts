@@ -8,6 +8,7 @@ import { findProjectRoots, inspectProject } from './core/discovery'
 import { composeCommand, listContainers } from './core/docker'
 import { messageOf, UserError } from './core/errors'
 import { listBranches, readGitInfo, switchBranch } from './core/git'
+import type { HolderWatch } from './core/holders'
 import type { LogWatcher } from './core/logs'
 import { redact } from './core/redact'
 import { confirmationPhrase, RunManager } from './core/runs'
@@ -24,6 +25,7 @@ export interface ApiDependencies {
   store: Store
   runs: RunManager
   logs: LogWatcher
+  holders: HolderWatch
   secretFor(serverId: number): string | null
   /** Where the keys are that this app made. */
   keysDir: string
@@ -54,7 +56,7 @@ async function readLog(path: string): Promise<string> {
   } finally { await file.close() }
 }
 
-export function createApi({ store, runs, logs, secretFor, keysDir, ...ui }: ApiDependencies): Api {
+export function createApi({ store, runs, logs, holders, secretFor, keysDir, ...ui }: ApiDependencies): Api {
   const withGit = async (project: StoredProject): Promise<Project> => {
     if (!existsSync(project.path)) return { ...project, git: null, status: 'MISSING', statusMessage: 'The folder no longer exists.' }
     try { return { ...project, git: await readGitInfo(project.path), status: 'READY', statusMessage: null } }
@@ -118,12 +120,14 @@ export function createApi({ store, runs, logs, secretFor, keysDir, ...ui }: ApiD
       const oldKey = server.id === undefined ? null : store.server(server.id).privateKeyPath
       const saved = store.saveServer({ ...server, privateKeyPath: server.authMethod === 'KEY' ? server.privateKeyPath : null }, secret === undefined ? undefined : secret === '' ? null : encryptSecret(secret))
       dropUnusedKey(oldKey)
+      holders.drop(saved.id)
       return saved
     },
     serversRemove: async (id) => {
       const { id: serverId, privateKeyPath } = store.server(schemas.id.parse(id))
       store.removeServer(serverId)
       dropUnusedKey(privateKeyPath)
+      holders.drop(serverId)
     },
     serversDefaultKey: async () => defaultKeyPath(),
     serversTest: async (id) => {
@@ -194,6 +198,10 @@ export function createApi({ store, runs, logs, secretFor, keysDir, ...ui }: ApiD
       return { confirmationPhrase: confirmationPhrase(profiles, server), warnings, profiles, server, git }
     },
     logsSet: async (profileIds) => logs.set(schemas.openLogs.parse(profileIds)),
+    profilesHolders: async (ids) => {
+      const profiles = schemas.ids.parse(ids).map((id) => store.profile(id))
+      return holders.look(profiles.filter((profile) => profile.serverId === profiles[0]!.serverId))
+    },
     profilesStatus: async (id) => {
       const profile = store.profile(schemas.id.parse(id))
       if (profile.deploymentType === 'CUSTOM' && !profile.statusCommand) throw new UserError('This profile has no status command.')

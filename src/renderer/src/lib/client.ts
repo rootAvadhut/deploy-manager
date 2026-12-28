@@ -1,4 +1,4 @@
-import type { Api, EventMap, Project } from '@shared/types'
+import type { Api, EventMap, Holder, Project } from '@shared/types'
 import { API_METHODS } from '@shared/types'
 
 type Reply = { ok: true; value: unknown } | { ok: false; message: string; hint: string | null }
@@ -25,6 +25,12 @@ export const textOf = (error: unknown): string => (error instanceof ApiError ? [
 const unbroken = (text: string): string => text.replace(/ /g, '\u00a0')
 export const when = (iso: string): string => unbroken(new Date(iso).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))
 export const clock = (iso: string): string => new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+/** What somebody else is doing with a service right now. It must be true in every phase, so a build is not called a deployment. */
+export function doing({ who, stage, since, freeAt }: Holder): string {
+  if (freeAt) return `${who} started to deploy this, but their PC does not answer any more. It is free again at ${clock(freeAt)}`
+  const what = { BUILD: 'is building this to deploy it', ANSWER: 'is building this, and their app waits for an answer from them', WAIT: 'deploys this soon, after other services', DEPLOY: 'is deploying this', ROLLBACK: 'is rolling this back' }
+  return `${who} ${stage ? what[stage] : 'is changing this'}${since ? `, started ${clock(since)}` : ''}`
+}
 /** The folder is added when two clones have the same name. */
 export const cloneName = (project: Project, all: Project[]): string => (all.some((other) => other.id !== project.id && other.name === project.name) ? `${project.name}, ${project.path}` : project.name)
 export const duration = (ms: number | null): string => (ms === null ? '' : ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : `${Math.floor(ms / 60_000)}m\u00a0${Math.round((ms % 60_000) / 1000)}s`)

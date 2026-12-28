@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [login, docker, tomcat, systemd]
+        part: [login, docker, people, tomcat, systemd]
     env:
       E2E_APPS: /tmp/e2e-apps
     steps:
@@ -27,8 +27,10 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           export JAVA_HOME=$JAVA_HOME_17_X64
           mkdir -p "$E2E_APPS"
+          # A download that stops halfway gets one more try. A real mistake fails both times.
+          maven() { mvn "$@" || { sleep 15; mvn "$@"; }; }
           build() { # folder, release, client
-            mvn -q -B -ntp -f tests/e2e/project/pom.xml clean package -Drelease="$2" -Dclient="$3"
+            maven -q -B -ntp -f tests/e2e/project/pom.xml clean package -Drelease="$2" -Dclient="$3"
             mkdir "$E2E_APPS/$1"
             cp tests/e2e/project/*/target/*.[jw]ar "$E2E_APPS/$1/"
           }
@@ -36,11 +38,14 @@ jobs:
           build two two clientone
           build broken broken clientone
           build clienttwo one clienttwo
-          mvn -q -B -ntp dependency:copy -Dartifact=org.apache.tomcat:tomcat:9.0.55:tar.gz -DoutputDirectory="$E2E_APPS"
+          maven -q -B -ntp dependency:copy -Dartifact=org.apache.tomcat:tomcat:9.0.55:tar.gz -DoutputDirectory="$E2E_APPS"
       - name: Prepare the server
         run: |
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ENV="$GITHUB_ENV" JAVA_HOME="$JAVA_HOME" \
             bash tests/e2e/server.sh ${{ matrix.part }} "$E2E_APPS"
+      - name: Build the app window
+        if: matrix.part == 'people'
+        run: node node_modules/electron/install.js && npx electron-vite build
       - name: Run the tests
         run: npx vitest run --config vitest.e2e.config.ts tests/e2e/${{ matrix.part }}.e2e.ts
       - name: Show the results

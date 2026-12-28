@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { openWindow } from './window.ts'
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted') throw new Error('This installs the app and changes a user, so it only runs on a throwaway GitHub machine.')
 const [oldSetup, newSetup, newVersion] = process.argv.slice(2)
@@ -20,54 +21,10 @@ async function open() {
   const [{ DisplayIcon }] = installed()
   const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env
   spawn(DisplayIcon.replace(/,\d+$/, '').replace(/"/g, ''), ['--remote-debugging-port=9333'], { env, detached: true, stdio: 'ignore' }).unref()
-  let page
-  for (let turn = 0; !page && turn < 120; turn++) {
-    await sleep(500)
-    page = await fetch('http://127.0.0.1:9333/json').then((answer) => answer.json()).then((pages) => pages.find((item) => item.type === 'page' && item.url.startsWith('file:')), () => undefined)
-  }
-  assert(page, 'the app did not open')
-  const socket = new WebSocket(page.webSocketDebuggerUrl)
-  await new Promise((done) => socket.addEventListener('open', done))
-  const waiting = new Map()
-  const problems = []
-  let count = 0
-  socket.addEventListener('message', ({ data }) => {
-    const message = JSON.parse(data)
-    if (message.id) waiting.get(message.id)?.(message)
-    else if (message.method === 'Runtime.exceptionThrown') problems.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text)
-    else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') problems.push(message.params.args.map((item) => item.value ?? item.description).join(' '))
-  })
-  // An app that closes or crashes never answers, so everybody who waits gets this instead.
-  const closed = { result: { exceptionDetails: { text: 'The app closed.' } } }
-  socket.addEventListener('close', () => { for (const done of waiting.values()) done(closed) })
-  const send = (method, params = {}) => new Promise((done) => {
-    if (socket.readyState !== WebSocket.OPEN) return done(closed)
-    waiting.set(++count, done)
-    socket.send(JSON.stringify({ id: count, method, params }))
-  })
-  await send('Runtime.enable')
-  const run = async (expression) => {
-    const { result } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
-    return result.result.value
-  }
-  const until = async (text, seconds = 60) => {
-    for (let turn = 0; turn < seconds * 4; turn++) { if ((await run('document.body.innerText')).includes(text)) return; await sleep(250) }
-    throw new Error(`"${text}" did not appear. The window shows:\n${await run('document.body.innerText')}`)
-  }
-  // What a person sees is on top: the last open dialog, or the page.
-  const top = `([...document.querySelectorAll('dialog[open]')].at(-1) ?? document)`
+  const window = await openWindow()
   return {
-    run, until, problems,
-    api: async (method, ...input) => {
-      const answer = await run(`window.deployManager.api.${method}(...${JSON.stringify(input)})`)
-      if (!answer.ok) throw new Error(`${method}: ${answer.message}`)
-      return answer.value
-    },
-    click: async (text) => { await until(text); await run(`(() => { const found = [...${top}.querySelectorAll('button, nav a')].find((item) => item.textContent.trim() === ${JSON.stringify(text)}); if (!found) throw new Error('No button ' + ${JSON.stringify(text)}); found.click() })()`) },
-    type: (label, value) => run(`(() => { const found = [...${top}.querySelectorAll('label')].find((item) => item.textContent.trim().startsWith(${JSON.stringify(label)})); const input = found.htmlFor ? document.getElementById(found.htmlFor) : found.querySelector('input, select');
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })) })()`),
-    close: async () => { await send('Browser.close'); for (let turn = 0; processes() > 0; turn++) { assert(turn < 60, 'the app did not close'); await sleep(500) } }
+    ...window,
+    close: async () => { await window.send('Browser.close'); for (let turn = 0; processes() > 0; turn++) { assert(turn < 60, 'the app did not close'); await sleep(500) } }
   }
 }
 

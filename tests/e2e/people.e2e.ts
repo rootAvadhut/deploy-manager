@@ -1,0 +1,195 @@
+import { spawn } from 'node:child_process'
+import { copyFileSync, cpSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { DeploymentProfile, RunState } from '@shared/types'
+import { person } from '../../src/main/core/person'
+import { composeProfile, tempDir } from '../helpers'
+import { answer, apps, asRoot, bench, mavenTools, password, projectFolder, serverInput, sleep, type Bench } from './bench'
+import { openWindow } from './window'
+
+const ORDERS = 'http://localhost:8081/'
+const BILLING = 'http://localhost:8082/'
+const LIVE = '/root/acme/billing-service/acme-billing-service.jar'
+const LOCK = '/root/acme/billing-service/.deploy-manager-acme-billing-service.jar.lock'
+const locks = (): string => asRoot("find /root/acme -name '*.lock*'")
+const { mavenHome, ComSpec } = mavenTools()
+process.env['ComSpec'] = ComSpec
+
+/** Everybody has their own clone. */
+const clone = (): string => { const folder = join(tempDir(), 'acme'); cpSync(projectFolder, folder, { recursive: true }); return folder }
+const placeOf = (service: string): Partial<DeploymentProfile> =>
+  ({ name: service, modulePath: service, remoteDirectory: `/root/acme/${service}`, remoteFileName: `acme-${service}.jar`, composeService: service, healthTimeoutSeconds: 180 })
+
+interface Person { app: Bench; orders: DeploymentProfile; billing: DeploymentProfile; build(profiles: DeploymentProfile[], release: string): Promise<RunState>; buildAndWait(release: string): Promise<{ run: RunState; answer(): void }> }
+async function newPerson(options: { answerMinutes?: number } = {}): Promise<Person> {
+  const folder = clone()
+  const app = await bench(serverInput(), password, { folder, ...options })
+  app.store.saveSettings({ ...app.store.settings(), mavenHome })
+  const [orders, billing] = [app.profile(placeOf('orders-service')), app.profile(placeOf('billing-service'))]
+  const build: Person['build'] = (profiles, release) => app.runs.start({
+    build: { projectId: app.project.id, modulePaths: profiles.map((profile) => profile.modulePath), action: 'CLEAN_PACKAGE', customArgs: `-Drelease=${release}`, skipTests: true, mavenProfiles: [] },
+    profileIds: profiles.map((profile) => profile.id), confirmation: null
+  })
+  return {
+    app, orders, billing, build,
+    /** Builds the billing service. The build leaves two files that can run, so the app asks which one to use and waits. */
+    buildAndWait: async (release) => {
+      const target = join(folder, 'billing-service', 'target')
+      app.atStep('artifact', () => { copyFileSync(join(target, 'acme-billing-service.jar'), join(target, 'first.jar')); renameSync(join(target, 'acme-billing-service.jar'), join(target, 'second.jar')) })
+      const run = await build([billing], release)
+      while (run.artifactChoices.length === 0 && run.status === 'RUNNING') await sleep(100)
+      expect(run.artifactChoices.length, `${run.error}`).toBe(2)
+      return { run, answer: () => app.runs.chooseArtifact(run.id, run.artifactChoices[0]!.path) }
+    }
+  }
+}
+
+let a: Person
+let b: Person
+beforeAll(async () => { a = await newPerson(); b = await newPerson() })
+
+describe('Person A and person B work on one server', () => {
+  let window: Awaited<ReturnType<typeof openWindow>>
+  let app: ReturnType<typeof spawn>
+  let ids: { orders: number; billing: number }
+  beforeAll(async () => {
+    // Person B uses the real app window, with its own data and its own clone.
+    const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env
+    app = spawn('xvfb-run', ['-a', 'node_modules/electron/dist/electron', '.', '--no-sandbox', '--remote-debugging-port=9333'], { env: { ...env, ComSpec, XDG_CONFIG_HOME: tempDir() }, stdio: 'inherit', detached: true })
+    window = await openWindow()
+    await window.api('settingsSave', { ...(await window.api('settingsGet')), mavenHome })
+    const [project] = await window.api('projectsRegister', [clone()])
+    const server = await window.api('serversSave', serverInput({ authMethod: 'KEY', privateKeyPath: join(apps, 'key') }))
+    await window.api('serversTrust', server.id, (await window.api('serversTest', server.id)).fingerprint)
+    const save = async (service: string): Promise<number> => {
+      const { id: _id, projectName: _a, projectPath: _b, serverName: _c, ...profile } = composeProfile({ ...placeOf(service), projectId: project.id, serverId: server.id })
+      return (await window.api('profilesSave', profile)).id
+    }
+    ids = { orders: await save('orders-service'), billing: await save('billing-service') }
+  })
+  afterAll(() => { try { process.kill(-app.pid!) } catch { /* It is closed already. */ } })
+
+  it('shows B who is deploying a service, while B reads logs and deploys another one', async () => {
+    const { run, answer: choose } = await a.buildAndWait('two')
+    await window.click('Build Manager')
+    await window.tick('orders-service', true)
+    await window.tick('billing-service', true)
+    await window.until('is building this, and their app waits for an answer from them')
+    await window.until(person())
+    expect(await window.canClick('Build & Deploy'), 'B cannot deploy it now').toBe(false)
+    expect(await window.canClick('Build only')).toBe(true)
+
+    // Logs and status of the very same service.
+    expect(await window.api('profilesStatus', ids.billing)).toContain('healthy')
+    expect(await window.run(`new Promise((done) => {
+      window.deployManager.on('logs:update', (update) => { if (JSON.stringify(update.lines).includes('Started App')) done(true) })
+      void window.deployManager.api.logsSet([${ids.billing}])
+    })`)).toBe(true)
+    await window.api('logsSet', [])
+
+    await window.click('Leave billing-service out')
+    await window.type('Extra arguments', '-Drelease=two')
+    await window.click('Build & Deploy')
+    await window.until('check before you continue')
+    await window.click('Build & Deploy')
+    await window.until('Succeeded', 240)
+    expect([await answer(ORDERS), await answer(BILLING)]).toEqual(['two', 'one'])
+    expect(run.status, 'A is still busy with the other service').toBe('RUNNING')
+
+    await window.tick('orders-service', false)
+    await window.tick('billing-service', true)
+    choose()
+    await window.until('is deploying this', 120)
+    expect(await window.canClick('Build & Deploy')).toBe(false)
+    await a.app.finished(run, 'SUCCESS')
+    expect(await answer(BILLING)).toBe('two')
+    await window.until('is finished with it')
+    await window.until('Make sure that your code has their change')
+    expect(await window.canClick('Build & Deploy'), 'now it is free').toBe(true)
+    expect(window.problems).toEqual([])
+    expect(locks()).toBe('')
+  })
+
+  it('stops the build of a closed app and gives its service free', async () => {
+    await window.click('Build & Deploy')
+    await window.until('check before you continue')
+    await window.click('Build & Deploy')
+    for (let turn = 0; !locks(); turn++) { expect(turn, 'the service is reserved').toBeLessThan(100); await sleep(100) }
+    // The question of the app itself has no window that a script can use, so this only stops the run like that answer does.
+    const [running] = await window.api('runsList')
+    await window.api('runsCancel', running.id)
+    await window.until('Cancelled')
+    expect(locks()).toBe('')
+    expect(await answer(BILLING)).toBe('two')
+  })
+})
+
+describe('Reserving services before the build', () => {
+  it('refuses the same service at once, takes nothing else, and frees it after Cancel', async () => {
+    const started = a.build([a.billing], 'one')
+    let seen = {}
+    while (Object.keys(seen).length === 0) { await sleep(200); seen = await b.app.others(b.orders, b.billing) }
+    expect(seen).toEqual({ [b.billing.id]: { who: person(), stage: 'BUILD', since: expect.any(String), freeAt: null } })
+
+    const refused = await b.app.finished(await b.build([b.orders, b.billing], 'one'), 'FAILED')
+    expect(refused.error).toBe(`The live site was not touched. ${person()} is changing ${LIVE} on the server now.`)
+    expect(refused.steps.find((step) => step.key === 'build')!.status, 'no time was lost with a build').toBe('SKIPPED')
+    expect(await a.app.others(a.orders, a.billing), 'nothing of B is left reserved').toEqual({})
+
+    const run = await started
+    a.app.runs.cancel(run.id)
+    await a.app.finished(run, 'CANCELLED')
+    expect(await b.app.others(b.orders, b.billing)).toEqual({})
+    expect(locks()).toBe('')
+  })
+
+  it('gives each service free as soon as it is finished', async () => {
+    const run = await a.build([a.orders, a.billing], 'one')
+    const stages: string[] = []
+    while (run.status === 'RUNNING') {
+      const others = await b.app.others(b.orders, b.billing)
+      const now = [b.orders, b.billing].map((profile) => others[profile.id]?.stage ?? 'free').join(' ')
+      if (now !== stages.at(-1)) stages.push(now)
+      await sleep(150)
+    }
+    await a.app.finished(run, 'SUCCESS')
+    expect(stages.join(', ')).toMatch(/^(free free, )?BUILD BUILD, (WAIT WAIT, )?DEPLOY WAIT, (free WAIT, )?free DEPLOY(, free free)?$/)
+    expect([await answer(ORDERS), await answer(BILLING)]).toEqual(['one', 'one'])
+  })
+
+  it('ends a run whose question was forgotten', async () => {
+    const away = await newPerson({ answerMinutes: 0.1 })
+    const { run } = await away.buildAndWait('two')
+    expect((await away.app.finished(run, 'FAILED')).error).toContain('Nobody chose a file within 0.1 minutes')
+    expect(locks()).toBe('')
+  })
+
+  it('deploys nothing after the PC was asleep and somebody else deployed', async () => {
+    const { run, answer: choose } = await a.buildAndWait('broken')
+    asRoot(`touch -d '5 minutes ago' ${LOCK}`)
+    expect((await b.app.others(b.billing))[b.billing.id]!.freeAt, 'B sees that the PC of A is silent').not.toBeNull()
+    const build = await b.app.receive(join(apps, 'two', 'acme-billing-service.jar'))
+    let other: RunState
+    // The app of A is not really asleep here, so it can renew its lock just before B takes it.
+    do {
+      asRoot(`touch -d '11 minutes ago' ${LOCK}`)
+      other = await b.app.deploy(build, b.billing)
+      while (b.app.runs.active) await sleep(100)
+    } while (other.error?.includes('is changing'))
+    await b.app.finished(other, 'SUCCESS')
+    choose()
+    expect((await a.app.finished(run, 'FAILED')).error).toBe(`The live site was not touched. ${LIVE} is not reserved for this run any more.`)
+    expect(await answer(BILLING)).toBe('two')
+    expect(locks()).toBe('')
+  })
+
+  it('deploys nothing when somebody replaced the file by hand during the build', async () => {
+    const { run, answer: choose } = await a.buildAndWait('one')
+    asRoot(`cp ${LIVE} /root/before.jar; cp '${join(apps, 'broken', 'acme-billing-service.jar')}' ${LIVE}`)
+    choose()
+    expect((await a.app.finished(run, 'FAILED')).error).toBe('The live site was not touched. The live file changed since this deployment was prepared.')
+    asRoot(`mv /root/before.jar ${LIVE}`)
+    expect(locks()).toBe('')
+  })
+})

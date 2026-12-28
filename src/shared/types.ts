@@ -360,6 +360,20 @@ export interface DashboardData {
   recentDeployments: DeploymentRecord[]
 }
 
+/** What somebody does with a service they have reserved. */
+export type Stage = 'BUILD' | 'ANSWER' | 'WAIT' | 'DEPLOY' | 'ROLLBACK'
+/** Somebody else who has reserved a service on the server. */
+export interface Holder {
+  who: string
+  /** Not known when they use version 0.2.3. */
+  stage: Stage | null
+  since: string | null
+  /** Only set when their PC has stopped answering: then the service is free again at this time. */
+  freeAt: string | null
+}
+/** `retry` is false when trying again by itself could lock the account. */
+export interface HoldersReport { holders: Record<number, Holder>; problem: string | null; retry: boolean }
+
 export interface DeployPreview {
   confirmationPhrase: string | null
   warnings: string[]
@@ -403,6 +417,8 @@ export interface Api {
   /** Exactly these service logs are open from now on. Lines arrive as `logs:update`. */
   logsSet(profileIds: number[]): Promise<void>
   profilesStatus(id: number): Promise<string>
+  /** Who else is changing these services now. All profiles belong to one server. Read-only. */
+  profilesHolders(ids: number[]): Promise<HoldersReport>
   runsStart(request: RunRequest): Promise<RunState>
   /** `liveSha256` comes from the comparison the user has just seen. */
   runsDeployBuild(buildId: number, profileId: number, confirmation: string | null, liveSha256: string | null): Promise<RunState>
@@ -430,7 +446,7 @@ export const API_METHODS = [
   'dashboard', 'settingsGet', 'settingsSave', 'toolsDetect', 'pickDirectory', 'pickFile', 'openFolder',
   'projectsList', 'projectsScan', 'projectsRegister', 'projectsRefresh', 'projectsRemove', 'projectsBranches', 'projectsSwitchBranch',
   'serversList', 'serversSave', 'serversRemove', 'serversDefaultKey', 'serversTest', 'serversTrust', 'serversCreateKey', 'serversContainers', 'serversWebApps', 'serversStack',
-  'profilesList', 'profilesSave', 'profilesRemove', 'profilesPreview', 'profilesStatus', 'logsSet',
+  'profilesList', 'profilesSave', 'profilesRemove', 'profilesPreview', 'profilesStatus', 'profilesHolders', 'logsSet',
   'runsStart', 'runsDeployBuild', 'runsRollback', 'runsChooseArtifact', 'runsCancel', 'runsList', 'runsLog',
   'receivedStart', 'receivedPick', 'receivedList', 'buildsCompare', 'buildsList', 'buildsLog', 'deploymentsList', 'deploymentsLog', 'deploymentsOldLog'
 ] as const satisfies readonly (keyof Api)[]

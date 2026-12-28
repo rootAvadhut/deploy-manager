@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Turns the throwaway Linux machine of a GitHub workflow into a server like the ones people deploy to.
-# usage, as root: tests/e2e/server.sh login|docker|tomcat|systemd <folder with the built apps>
+# usage, as root: tests/e2e/server.sh login|docker|people|tomcat|systemd <folder with the built apps>
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "::error::This changes logins and services, so it only runs on a throwaway GitHub machine, not here (${GITHUB_ACTIONS:-}, ${RUNNER_ENVIRONMENT:-})."; exit 1; }
 part=$1 apps=$2
@@ -105,7 +105,7 @@ EOF
 logins
 case $part in
   login) ;;
-  docker) docker_stack ;;
+  docker|people) docker_stack ;;
   tomcat) tomcat ;;
   systemd) systemd_service ;;
   *) echo "Unknown part: $part"; exit 1 ;;

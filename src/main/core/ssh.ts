@@ -20,6 +20,8 @@ export class HostKeyError extends UserError {
 export class UnknownOutcomeError extends UserError {}
 /** The server knows this login and says no. Trying again and again can lock the account. */
 export class LoginRefusedError extends UserError {}
+/** Trying these again and again changes nothing, and can lock the account. */
+export const refusedForGood = (error: unknown): boolean => error instanceof LoginRefusedError || error instanceof HostKeyError
 /** A command ended with an error. While waiting for a service this only means that one look failed. */
 export class CommandFailedError extends UserError {}
 

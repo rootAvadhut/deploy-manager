@@ -3,7 +3,7 @@ import { MAX_OPEN_LOGS, type DeploymentProfile, type LogState, type LogUpdate, t
 import { messageOf, UserError } from './errors'
 import { redact, stripAnsi } from './redact'
 import { sh, shJoin } from './shell'
-import { HostKeyError, LoginRefusedError, type SshSession } from './ssh'
+import { refusedForGood, type SshSession } from './ssh'
 import { tomcatOf } from './tomcat'
 
 const EVERY_MS = 3_000
@@ -261,8 +261,7 @@ export class LogWatcher {
           ssh?.close()
           ssh = null
           failures++
-          // Trying a refused login again and again can lock the account.
-          const final = error instanceof LoginRefusedError || error instanceof HostKeyError
+          const final = refusedForGood(error)
           for (const log of logs) { log.state = final ? 'STOPPED' : 'LOST'; log.problem = redact(messageOf(error), this.deps.secrets(serverId)) }
           this.publish()
         }

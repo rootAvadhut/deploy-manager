@@ -1,8 +1,8 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { DeploymentProfile, RunRequest } from '@shared/types'
-import { answer, apps, asRoot, bench, password, serverInput, sleep, type Bench } from './bench'
+import { answer, apps, asRoot, bench, mavenTools, password, serverInput, sleep, type Bench } from './bench'
 
 const ORDERS = 'http://localhost:8081/'
 const BILLING = 'http://localhost:8082/'
@@ -69,14 +69,9 @@ describe('Docker Compose on a real server, login with a password', () => {
   })
 
   it('builds with Maven and deploys two services in one run, and stops at the first failure', async () => {
-    // Only the way a .cmd file is started differs on Linux. Maven itself, the build and the deployment are real.
-    const tools = join(apps, 'tools')
-    mkdirSync(join(tools, 'bin'), { recursive: true })
-    writeFileSync(join(tools, 'bin', 'mvn.cmd'), '#!/bin/sh\nexec mvn "$@"\n')
-    writeFileSync(join(tools, 'cmd'), '#!/bin/sh\nline=${5#\\"}\neval "exec ${line%\\"}"\n')
-    for (const file of ['bin/mvn.cmd', 'cmd']) chmodSync(join(tools, file), 0o755)
-    process.env['ComSpec'] = join(tools, 'cmd')
-    test.store.saveSettings({ ...test.store.settings(), mavenHome: tools })
+    const { mavenHome, ComSpec } = mavenTools()
+    process.env['ComSpec'] = ComSpec
+    test.store.saveSettings({ ...test.store.settings(), mavenHome })
 
     const request = (release: string): RunRequest => ({
       build: { projectId: test.project.id, modulePaths: ['orders-service', 'billing-service'], action: 'CLEAN_PACKAGE', customArgs: `-Drelease=${release}`, skipTests: true, mavenProfiles: [] },

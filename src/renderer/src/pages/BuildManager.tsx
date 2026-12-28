@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { BuildAction, DeploymentProfile, Project } from '@shared/types'
-import { api, cloneName } from '../lib/client'
-import { useAction, useData, useRuns, useShell, type Target } from '../lib/hooks'
+import { api, cloneName, doing } from '../lib/client'
+import { useAction, useData, useOthers, useRuns, useShell, type Target } from '../lib/hooks'
 import { Button, Check, Empty, EnvironmentTag, Field, PageHeader, Problem, Waiting } from '../components/ui'
-import { ConfirmDeploy, RunView } from '../components/run'
+import { ConfirmDeploy, isHeld, OtherPeople, RunView } from '../components/run'
 
 const ACTIONS: [BuildAction, string][] = [['CLEAN_PACKAGE', 'Clean and Package'], ['PACKAGE', 'Package'], ['BUILD', 'Build (compile only)'], ['CLEAN', 'Clean'], ['CUSTOM', 'Custom command']]
 
@@ -47,6 +47,11 @@ export function BuildManager({ target }: { target: Target }): ReactNode {
   const chosen = modules.filter((module) => modulePaths.includes(module.path))
   const profiles = destination ? chosen.flatMap((module) => destination.profiles.find((item) => item.modulePath === module.path) ?? []) : []
   const uncovered = destination ? chosen.filter((module) => !destination.profiles.some((item) => item.modulePath === module.path)) : []
+  const others = useOthers(destination?.profiles.map((profile) => profile.id) ?? [])
+  const heldNote = (path: string): { help?: string } => {
+    const held = destination?.profiles.find((item) => item.modulePath === path && others.holders[item.id])
+    return held ? { help: doing(others.holders[held.id]!) } : {}
+  }
   const fixed = [...new Set(profiles.flatMap((item) => item.mavenProfiles))]
 
   const choose = (next: Project | undefined, module?: string, profileId?: number): void => {
@@ -99,7 +104,7 @@ export function BuildManager({ target }: { target: Target }): ReactNode {
         <div className="leg-head"><span className="label">Services</span>{modules.length > 1 && <span className="actions">
           <button type="button" className="link" onClick={() => setModulePaths(all.map((module) => module.path))}>All</button><button type="button" className="link" onClick={() => setModulePaths([])}>None</button></span>}</div>
         {modules.length === 0 && <p className="muted">No runnable service found.</p>}
-        <div className="services">{modules.map((module) => <Check key={module.path} label={module.path || project!.name} checked={modulePaths.includes(module.path)}
+        <div className="services">{modules.map((module) => <Check key={module.path} label={module.path || project!.name} {...heldNote(module.path)} checked={modulePaths.includes(module.path)}
           onChange={(checked) => setModulePaths((current) => (checked ? [...current, module.path] : current.filter((item) => item !== module.path)))} />)}</div>
         {chosen.length === 1 && project && <dl className="facts"><dt>Makes</dt><dd className="path">{chosen[0]!.expectedArtifact?.slice(project.path.length + 1) ?? 'found after the build'}</dd></dl>}
       </div>
@@ -116,6 +121,7 @@ export function BuildManager({ target }: { target: Target }): ReactNode {
         {uncovered.length > 0 && <p className="warn">Not set up for this destination: {uncovered.map((module) => module.path || project?.name).join(', ')}.</p>}
       </div>
     </div>
+    <OtherPeople others={others} profiles={profiles} onLeaveOut={(held) => setModulePaths((current) => current.filter((path) => !held.some((profile) => profile.modulePath === path)))} />
     <div className="launch">
       <Field label="Action"><select value={action} onChange={(event) => setAction(event.target.value as BuildAction)}>{ACTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
       <Field label={action === 'CUSTOM' ? 'Command' : 'Extra arguments'}><input placeholder={action === 'CUSTOM' ? 'clean package -DskipTests' : 'Optional, for example -U'} value={customArgs} onChange={(event) => setCustomArgs(event.target.value)} /></Field>
@@ -123,7 +129,7 @@ export function BuildManager({ target }: { target: Target }): ReactNode {
       {project?.profiles.map((name) => <Check key={name} label={`Maven profile ${name}`} checked={fixed.includes(name) || mavenProfiles.includes(name)} onChange={(checked) => setMavenProfiles((current) => (checked ? [...current, name] : current.filter((item) => item !== name)))} />)}
       <span className="spacer" />
       <Button busy={busy} disabled={!project || chosen.length === 0} onClick={() => void act(() => start([], null))}>Build only</Button>
-      <Button look="primary" className="big" disabled={profiles.length === 0 || uncovered.length > 0 || !makesFile || busy} onClick={() => setConfirming(true)}>Build & Deploy</Button>
+      <Button look="primary" className="big" disabled={profiles.length === 0 || uncovered.length > 0 || !makesFile || busy || isHeld(others, profiles)} onClick={() => setConfirming(true)}>Build & Deploy</Button>
     </div>
     {shown && <RunView run={shown} />}
     {confirming && profiles.length > 0 && <ConfirmDeploy profileIds={profiles.map((item) => item.id)} source={null} action="Build & Deploy" onCancel={() => setConfirming(false)} onConfirm={(phrase) => start(profiles.map((item) => item.id), phrase)} />}

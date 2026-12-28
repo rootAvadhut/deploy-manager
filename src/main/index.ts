@@ -2,9 +2,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, session, shell, type IpcMainInvokeEvent } from 'electron'
 import { ZodError } from 'zod'
-import { API_METHODS, type EventMap } from '@shared/types'
+import { API_METHODS, type EventMap, type RunState } from '@shared/types'
 import { createApi } from './api'
 import { messageOf, UserError } from './core/errors'
+import { HolderWatch } from './core/holders'
 import { LogWatcher } from './core/logs'
 import { redact } from './core/redact'
 import { RunManager } from './core/runs'
@@ -46,12 +47,13 @@ function start(): void {
     else if (!runs.active && awake !== null) { powerSaveBlocker.stop(awake); awake = null }
     send(event, payload)
   } })
+  const connect = async (serverId: number): Promise<SshSession> => SshSession.connect(store.server(serverId), secretFor(serverId))
   const logs = new LogWatcher({
-    profile: (id) => store.profile(id), connect: async (serverId) => SshSession.connect(store.server(serverId), secretFor(serverId)),
+    profile: (id) => store.profile(id), connect,
     secrets: (serverId) => { const secret = secretFor(serverId); return secret ? [secret] : [] }, emit: (update) => send('logs:update', update)
   })
   const api = createApi({
-    store, runs, logs, secretFor, keysDir: join(app.getPath('userData'), 'keys'),
+    store, runs, logs, holders: new HolderWatch({ store, connect }), secretFor, keysDir: join(app.getPath('userData'), 'keys'),
     pickDirectory: async () => (await dialog.showOpenDialog(window!, { properties: ['openDirectory'] })).filePaths[0] ?? null,
     pickFile: async () => (await dialog.showOpenDialog(window!, { properties: ['openFile', 'showHiddenFiles'] })).filePaths[0] ?? null,
     pickReceived: async () => (await dialog.showOpenDialog(window!, { properties: ['openFile'], defaultPath: app.getPath('downloads'), filters: [{ name: 'ZIP, JAR or WAR', extensions: ['zip', 'jar', 'war'] }, { name: 'All files', extensions: ['*'] }] })).filePaths[0] ?? null,
@@ -72,15 +74,23 @@ function start(): void {
 
   const open = (): void => {
     window = createWindow(store.settings().theme === 'dark')
+    const canStop = (): RunState[] => runs.list().filter((run) => run.status === 'RUNNING' && run.cancellable)
+    let leaving = false
     window.on('close', (event) => {
       if (!runs.active) return
+      event.preventDefault()
+      if (leaving) return
       const choice = dialog.showMessageBoxSync(window!, {
         type: 'warning', buttons: ['Keep running', 'Close anyway'], defaultId: 0, cancelId: 0, title: 'Deploy Manager',
         message: runs.deploying ? 'A server is being changed right now.' : 'Something is still running.',
         detail: runs.deploying ? 'The server finishes its restart by itself, but nobody checks the result or puts the old version back.' : 'Closing now stops it.'
       })
-      if (choice === 0) event.preventDefault()
-      else runs.list().filter((run) => run.cancellable).forEach((run) => runs.cancel(run.id))
+      if (choice === 0) return
+      leaving = true
+      canStop().forEach((run) => runs.cancel(run.id))
+      // A stopped run gives its services free for other people. That takes a moment, and closing never waits long for it.
+      const latest = Date.now() + 5_000
+      const timer = setInterval(() => { if (canStop().length === 0 || Date.now() > latest) { clearInterval(timer); window?.destroy() } }, 100)
     })
     window.on('closed', () => { window = null; logs.set([]) })
   }

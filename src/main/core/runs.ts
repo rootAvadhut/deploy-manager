@@ -4,15 +4,16 @@ import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { stampedName } from '@shared/names'
 import type {
-  ArtifactCandidate, BuildRecord, BuildRequest, DeploymentProfile, EventMap, GitInfo, LiveComparison, LogLine, Project, Received, ReceivedFit, ReceivedSource, RunRequest, RunState, RunStep, Server, StepStatus
+  ArtifactCandidate, BuildRecord, BuildRequest, DeploymentProfile, EventMap, GitInfo, LiveComparison, LogLine, Project, Received, ReceivedFit, ReceivedSource, RunRequest, RunState, RunStep, Server, Stage, StepStatus
 } from '@shared/types'
 import type { Store } from '../db/store'
 import { findArtifacts, inspectArtifact, openApp, selectArtifact, sha256File, verifyApp, type ArtifactFacts } from './artifact'
 import { parseProgress, prepareBuild, producesArtifact, runBuild } from './build'
-import { checkTargets, deploy, DEPLOY_STEPS, examine, placeOf, rollback, ROLLBACK_STEPS, type DeployContext } from './deploy'
+import { checkTargets, deploy, DEPLOY_STEPS, examine, livePath, placeOf, rollback, ROLLBACK_STEPS, type DeployContext } from './deploy'
 import { inspectProject } from './discovery'
 import { CancelledError, messageOf, untouched, UserError } from './errors'
 import { readGitInfo } from './git'
+import { lockOf, Reservation, type Claim } from './lock'
 import { downloadDrive, findApps, fitsOf, parseDriveLink, type ReceivedApp } from './received'
 import { redact, stripAnsi } from './redact'
 import { SshSession } from './ssh'
@@ -27,11 +28,14 @@ const deploySteps = (profiles: DeploymentProfile[]): StepName[] => profiles.flat
   named(DEPLOY_STEPS).map((step) => (profiles.length > 1 ? { key: prefixOf(profile, profiles) + step.key, label: step.label, group: profile.name } : step)))
 const MEMORY_LINES = 6_000
 const OLD_LOG_DAYS = 30
+/** A forgotten question must not keep other people away from a live service. */
+const ANSWER_MINUTES = 10
 
 export interface RunDependencies {
   store: Store
   dataDir: string
   secretFor(serverId: number): string | null
+  answerMinutes?: number
   emit<K extends keyof EventMap>(event: K, payload: EventMap[K]): void
 }
 
@@ -44,6 +48,8 @@ interface ActiveRun {
   controller: AbortController
   secrets: string[]
   choose: ((path: string) => void) | null
+  /** The services of this run, from before the build until each of them is finished. */
+  reservation: Reservation | null
 }
 
 /** A single-module project goes by its folder: Globex and Client One both call their module "crm-api". */
@@ -101,14 +107,18 @@ export class RunManager {
     const what = names.length > 3 ? `${names.length} services` : names.join(', ')
     const steps = server ? [{ key: 'access', label: 'Check the server' }, ...BUILD_STEPS, ...deploySteps(profiles)] : producesArtifact(build) ? BUILD_STEPS : BUILD_STEPS.slice(0, 1)
     return this.launch(server ? 'BUILD_AND_DEPLOY' : 'BUILD', server ? `${what} to ${server.name}` : what, steps, locks, async (run) => {
-      // A wrong password or folder shows up now, not after a five minute build.
+      const before = new Map<number, string | null>()
+      // A wrong password or folder shows up now, not after a five minute build. So does another person who is deploying the same service.
       const prepare = async (): Promise<BuildRecord[]> => {
         if (server) await this.step(run, 'access', async () => {
+          run.reservation = await this.reserve(run, profiles, 'BUILD')
+          this.write(run, 'Other people who use this app now see that you are deploying this.')
           const ssh = await this.connect(run, server.id)
           try {
             const warnings: string[] = []
             let done = 0
             await checkTargets(profiles, server, ssh, 0, (profile, target) => {
+              before.set(profile.id, target.currentSha)
               for (const warning of target.warnings) { warnings.push(warning); this.write(run, `${profile.name}: ${warning}`, 'warn') }
               this.progress(run, 'access', `${++done} of ${profiles.length} checked`)
             })
@@ -117,8 +127,11 @@ export class RunManager {
         })
         return this.build(run, build)
       }
-      const builds = await prepare().catch((error: unknown) => { throw server ? untouched(error) : error })
-      if (server) await this.deployAll(run, profiles.map((profile) => ({ profile, build: builds.find((build) => build.modulePath === profile.modulePath)! })))
+      try {
+        const builds = await prepare().catch((error: unknown) => { throw server ? untouched(error) : error })
+        run.reservation?.show('WAIT')
+        if (server) await this.deployAll(run, profiles.map((profile) => ({ profile, build: builds.find((build) => build.modulePath === profile.modulePath)!, comparedWith: before.get(profile.id) })))
+      } finally { await run.reservation?.close() }
     }, profiles)
   }
 
@@ -257,7 +270,7 @@ export class RunManager {
         id: randomUUID(), title, kind, status: 'RUNNING', startedAt: new Date().toISOString(), finishedAt: null, error: null, hint: null, buildIds: [], profileIds: profiles.filter((profile) => profile.deploymentType !== 'CUSTOM').map((profile) => profile.id),
         cancellable: true, artifactChoices: [], steps: steps.map((step) => ({ ...step, status: 'PENDING', detail: null }))
       },
-      lines: [], pending: [], timer: null, files: [], controller: new AbortController(), secrets: [], choose: null
+      lines: [], pending: [], timer: null, files: [], controller: new AbortController(), secrets: [], choose: null, reservation: null
     }
     this.runs.set(run.state.id, run)
     for (const old of [...this.runs.values()].filter((item) => item.state.status !== 'RUNNING').slice(0, -10)) this.runs.delete(old.state.id)
@@ -363,13 +376,17 @@ export class RunManager {
   }
 
   private async askForArtifact(run: ActiveRun, candidates: ArtifactCandidate[]): Promise<ArtifactCandidate> {
+    const { answerMinutes = ANSWER_MINUTES } = this.deps
     run.state.artifactChoices = candidates.filter((candidate) => candidate.runnable)
-    this.progress(run, 'artifact', 'Several runnable files were built. Choose one.')
+    this.progress(run, 'artifact', `Several runnable files were built. Choose one${run.reservation ? ` within ${answerMinutes} minutes, because nobody else can deploy this service meanwhile` : ''}.`)
+    run.reservation?.show('ANSWER')
+    let limit: NodeJS.Timeout | undefined
     const path = await new Promise<string>((resolve, reject) => {
       run.choose = resolve
       run.controller.signal.addEventListener('abort', () => reject(new CancelledError()), { once: true })
-    })
-    run.choose = null
+      if (run.reservation) limit = setTimeout(() => reject(new UserError(`Nobody chose a file within ${answerMinutes} minutes, so this run was stopped. Other people can deploy the service again.`, 'Start it again when you have time to choose.')), answerMinutes * 60_000)
+    }).finally(() => { clearTimeout(limit); run.choose = null })
+    run.reservation?.show('BUILD')
     run.state.artifactChoices = []
     return candidates.find((candidate) => candidate.path === path)!
   }
@@ -439,9 +456,26 @@ export class RunManager {
     return SshSession.connect(this.deps.store.server(serverId), secret)
   }
 
+  private reserve(run: ActiveRun, profiles: DeploymentProfile[], stage: Stage): Promise<Reservation> {
+    const { store } = this.deps
+    const server = store.server(profiles[0]!.serverId)
+    const locks = profiles.map((profile) => lockOf(livePath(profile), server, store.installationId()))
+    return Reservation.take(() => this.connect(run, server.id), locks, stage, (text, level) => this.write(run, text, level))
+  }
+
+  /** The services of a build are reserved before it. A single service is reserved when its own deployment starts. */
+  private async claim(run: ActiveRun, profile: DeploymentProfile, stage: Stage): Promise<Claim> {
+    const live = livePath(profile)
+    const shared = run.reservation
+    if (shared) await shared.confirm(live, stage)
+    const reservation = shared ?? await this.reserve(run, [profile], stage)
+    return { confirm: () => reservation.confirm(live, stage), free: () => (shared ? shared.release(live) : reservation.close()) }
+  }
+
   private context(run: ActiveRun, id: number, profile: DeploymentProfile, manifest: Record<string, unknown>, prefix = ''): DeployContext {
     return {
-      id, profile, manifest: { ...manifest, deploymentId: id }, server: this.deps.store.server(profile.serverId), signal: run.controller.signal, installation: this.deps.store.installationId(),
+      id, profile, manifest: { ...manifest, deploymentId: id }, server: this.deps.store.server(profile.serverId), signal: run.controller.signal,
+      claim: () => this.claim(run, profile, run.state.kind === 'ROLLBACK' ? 'ROLLBACK' : 'DEPLOY'),
       connect: () => this.connect(run, profile.serverId),
       log: (text, level = 'info') => this.write(run, text, level),
       step: (key, action) => this.step(run, prefix + key, action),

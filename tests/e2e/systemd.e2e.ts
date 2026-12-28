@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { DeploymentProfile } from '@shared/types'
-import { hold, lockOf } from '../../src/main/core/lock'
+import { lockOf, Reservation } from '../../src/main/core/lock'
 import { person } from '../../src/main/core/person'
 import { answer, apps, asRoot, bench, serverInput, sleep, type Bench } from './bench'
 
@@ -107,14 +107,27 @@ describe('Two people on the same server, each with their own app', () => {
   })
 
   it('keeps the lock fresh during a long run', async () => {
-    const ssh = await test.connect()
-    const unlock = await hold({ ssh, connect: test.connect }, lockOf(LIVE, test.server, 'a long run'), () => undefined)
+    const reservation = await Reservation.take(test.connect, [lockOf(LIVE, test.server, 'a long run')], 'DEPLOY', () => undefined)
+    // Also when its connection is lost in the meantime.
+    asRoot(`pkill -KILL -f '^sshd.*: deployer' || true`)
     asRoot(`touch -d '9 minutes ago' ${LOCK}`)
     await sleep(63_000)
     expect(Number(asRoot(`echo $(($(date +%s) - $(stat -c %Y ${LOCK})))`))).toBeLessThan(30)
-    await unlock()
-    ssh.close()
+    await reservation.confirm(LIVE, 'DEPLOY')
+    await reservation.close()
     expect(locks()).toBe('')
+  })
+
+  it('stops before it replaces anything when the reservation was lost during the upload', async () => {
+    const before = await answer(URL)
+    test.atStep('upload', () => asRoot(`printf '%s\\n' 'another-token priya@PC-12' > ${LOCK}`))
+    const run = await test.finished(await test.deploy(await test.receive(jar(before === 'one' ? 'two' : 'one')), profile), 'FAILED')
+    expect(run.error).toBe(`The live site was not touched. ${LIVE} is not reserved for this run any more, because priya@PC-12 is changing it now.`)
+    expect(await answer(URL)).toBe(before)
+    expect(asRoot(`cat ${LOCK}`), 'the lock of the other person stays').toBe('another-token priya@PC-12')
+    // Version 0.2.3 writes only this one line.
+    expect(Object.values(await other.others(theirs))).toEqual([{ who: 'priya@PC-12', stage: null, since: null, freeAt: null }])
+    asRoot(`rm ${LOCK}`)
   })
 
   it('leaves a file alone that somebody copied there by hand at the last moment', async () => {

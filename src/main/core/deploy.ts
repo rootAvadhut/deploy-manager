@@ -6,7 +6,7 @@ import {
   collateralChanges, composeCommand, findCopy, inspectContainers, listContainers, parseComposeService, runningIds, targetMismatches, type ContainerFacts
 } from './docker'
 import { CancelledError, messageOf, untouched, UserError } from './errors'
-import { hold, lockOf } from './lock'
+import type { Claim } from './lock'
 import { keepLooking, keepTrying, runDetached, sleep, type Link, type Look } from './link'
 import { remotePath, sh, shJoin } from './shell'
 import { CommandFailedError, UnknownOutcomeError, type SshSession } from './ssh'
@@ -29,7 +29,7 @@ const UNREACHABLE_MS = 5 * 60_000
 
 export interface Artifact {
   path: string; name: string; size: number; sha256: string; bakedProfile: string | null
-  /** The live file it was compared with before the user confirmed. Not set for a build that was made in the same run. */
+  /** The live file from the time the user compared it or started the build. */
   comparedWith?: string | null
   /** The name with date and time under which it also stays in the upload folder. */
   savedAs?: string | null
@@ -40,8 +40,8 @@ export interface DeployContext {
   profile: DeploymentProfile
   server: Server
   signal: AbortSignal
-  /** Tells this app from the same app on other PCs. */
-  installation: string
+  /** Reserves the live file for this run, or proves that it is still reserved. */
+  claim(): Promise<Claim>
   connect(): Promise<SshSession>
   log(text: string, level?: LogLine['level']): void
   /** Runs one step and shows its result. The returned text becomes the step detail. */
@@ -98,9 +98,8 @@ const composeContainers = async (ssh: SshSession, profile: DeploymentProfile): P
   inspectContainers(ssh, (await ssh.must(composeCommand(profile, 'ps', '-aq', profile.composeService!), 'Could not find the service container')).split('\n').filter(Boolean))
 
 /** The full path of the live file. */
-const livePath = (profile: DeploymentProfile): string => posix.join(remotePath(profile.remoteDirectory, 'The remote folder'), remoteFileName(profile.remoteFileName))
-/** Taken before anything is read, so what the checks find cannot be changed by another person meanwhile. */
-const holdTarget = (ctx: DeployContext, link: Link): Promise<() => Promise<void>> => hold(link, lockOf(livePath(ctx.profile), ctx.server, ctx.installation), ctx.log)
+export const livePath = (profile: DeploymentProfile): string => posix.join(remotePath(profile.remoteDirectory, 'The remote folder'), remoteFileName(profile.remoteFileName))
+const NOTHING_CLAIMED: Claim = { confirm: async () => undefined, free: async () => undefined }
 
 /** One slow answer says nothing, so a service only counts as broken after three looks. */
 async function worksNow(look: () => Promise<boolean>): Promise<boolean> {
@@ -498,7 +497,7 @@ const savedImageId = async (ssh: SshSession, point: RestorePoint): Promise<strin
 export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<void> {
   const { profile, signal } = ctx
   const link = { connect: ctx.connect } as Link
-  let unlock = async (): Promise<void> => undefined
+  let claim = NOTHING_CLAIMED
   let target!: Target
   const state: { incoming: string | null; point: RestorePoint | null; restart: RestartState; changing: boolean } = { incoming: null, point: null, restart: 'NOT_STARTED', changing: false }
   // Never built from local ids: another PC, or a new database, would use the same numbers again.
@@ -507,10 +506,10 @@ export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<vo
   try {
     await ctx.step('connect', async () => { link.ssh = await ctx.connect(); return { detail: `${ctx.server.username}@${ctx.server.host}` } })
     await ctx.step('target', async () => {
-      unlock = await holdTarget(ctx, link)
+      claim = await ctx.claim()
       const found = await examine(ctx, link.ssh, artifact, await openApp(artifact.path, { withLibraries: true }))
       target = found.target
-      if (artifact.comparedWith !== undefined && artifact.comparedWith !== target.currentSha) throw new UserError('The live file is not the one you compared with any more.', 'Someone may have deployed in the meantime. Ask them, then compare again.')
+      if (artifact.comparedWith !== undefined && artifact.comparedWith !== target.currentSha) throw new UserError('The live file changed since this deployment was prepared.', 'Somebody else may have deployed in the meantime. Ask them, and make sure that your code has their change. Then deploy again.')
       const { problem, doubts, notes, added, changed, removed } = found.comparison
       if (problem) throw new UserError(problem)
       const warnings = [...doubts, ...notes]
@@ -559,7 +558,8 @@ export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<vo
       return { detail: rollbackImage ? 'File and Docker image saved' : 'File saved' }
     })
     if (signal.aborted) throw new CancelledError()
-
+    // The upload can take long, and this PC can have been asleep in the middle of it.
+    await claim.confirm()
     ctx.commit()
     state.changing = true
     // Going back to the very same WAR changes nothing, and would hide the older version that can still be restored.
@@ -592,9 +592,9 @@ export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<vo
   } finally {
     if (link.ssh) {
       if (state.incoming) await link.ssh.exec(`rm -f -- ${sh(state.incoming)} ${sh(nearOf(state.incoming, target))}`).catch(() => undefined)
-      await unlock()
       link.ssh.close()
     }
+    await claim.free()
   }
 }
 
@@ -692,14 +692,14 @@ export function expiredBackups(names: string[], fileName: string, keep: number, 
 
 export async function rollback(ctx: DeployContext, point: RestorePoint, deployedSha: string): Promise<void> {
   const link = { connect: ctx.connect } as Link
-  let unlock = async (): Promise<void> => undefined
+  let claim = NOTHING_CLAIMED
   let target!: Target
   let imageId: string | null = null
   let changing = false
   try {
     await ctx.step('connect', async () => { link.ssh = await ctx.connect(); return { detail: `${ctx.server.username}@${ctx.server.host}` } })
     await ctx.step('target', async () => {
-      unlock = await holdTarget(ctx, link)
+      claim = await ctx.claim()
       target = await checkTarget(ctx, link.ssh, 0)
       // The previous file is already there when an earlier rollback stopped halfway, so it can be tried again.
       if (target.currentSha !== deployedSha && target.currentSha !== point.previousSha256) throw new UserError('The file on the server changed after this deployment, so it was not rolled back.', 'Someone may have deployed by hand. Check the server first.')
@@ -718,7 +718,7 @@ export async function rollback(ctx: DeployContext, point: RestorePoint, deployed
     if (!changing) throw untouched(error)
     throw new UserError(`THE SITE MAY BE DOWN. The rollback was not confirmed: ${messageOf(error)}`, `Press Status on the profile. You can try Roll back again. ${byHand(ctx.profile, target, point)}`)
   } finally {
-    await unlock()
+    await claim.free()
     link.ssh?.close()
   }
 }
