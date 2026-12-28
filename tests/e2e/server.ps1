@@ -12,5 +12,7 @@ if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Add-WindowsCapabili
 New-Item HKLM:\SOFTWARE\OpenSSH -Force | Out-Null
 New-ItemProperty HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value 'C:\Program Files\Git\bin\bash.exe' -Force | Out-Null
 Set-Service sshd -StartupType Manual
+# Windows Server 2025 lets in only this group.
+if (Get-LocalGroup 'OpenSSH Users' -ErrorAction SilentlyContinue) { Add-LocalGroupMember 'OpenSSH Users' dmtest }
 Start-Service sshd
 Get-Service sshd | Out-Host

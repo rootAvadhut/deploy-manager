@@ -8,9 +8,17 @@ import { messageOf, UserError } from './errors'
 import { sh } from './shell'
 import { SshSession } from './ssh'
 
-/** Adds one line at the end and never rewrites the file, so nobody else can lose their login. */
-export const addKeyCommand = (publicKey: string): string =>
-  `umask 077; F=~/.ssh/authorized_keys; mkdir -p ~/.ssh && { [ ! -s "$F" ] || [ -z "$(tail -c 1 "$F")" ] || echo >> "$F"; } && printf '%s\\n' ${sh(publicKey)} >> "$F" && { restorecon -F ~/.ssh "$F" 2>/dev/null || true; }`
+/**
+ * Adds one line at the end and never rewrites the file, so nobody else can lose their login.
+ * What is new gets its rights at once: umask alone is not enough, because a default ACL on the home folder overrides it.
+ */
+export const addKeyCommand = (publicKey: string): string => [
+  'umask 077; D=~/.ssh; F=$D/authorized_keys; { [ -d "$D" ] || { mkdir "$D" && chmod 700 "$D"; }; }',
+  '{ [ -e "$F" ] || { : > "$F" && chmod 600 "$F"; }; }',
+  '{ [ ! -s "$F" ] || [ -z "$(tail -c 1 "$F")" ] || echo >> "$F"; }',
+  `printf '%s\\n' ${sh(publicKey)} >> "$F"`,
+  '{ restorecon -F "$D" "$F" 2>/dev/null || true; }'
+].join(' && ')
 
 /**
  * Makes a key for one server, adds it there with the password, and proves that it works.

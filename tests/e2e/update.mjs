@@ -77,6 +77,7 @@ const facts = async (app) => ({
 })
 let app
 let before
+const works = async (id) => { const answer = await app.api('serversTest', id); assert.equal(answer.status, 'OK', answer.message) }
 try {
   await check('installs the old version and logs in with a password', async () => {
     install(oldSetup)
@@ -87,7 +88,7 @@ try {
     const first = await app.api('serversTest', id)
     assert.equal(first.status, 'UNTRUSTED')
     await app.api('serversTrust', id, first.fingerprint)
-    assert.equal((await app.api('serversTest', id)).status, 'OK')
+    await works(id)
     await app.api('profilesSave', {
       name: 'orders', projectId: project.id, modulePath: 'orders-service', serverId: id, environment: 'DEVELOPMENT', deploymentType: 'SYSTEMD', remoteDirectory: '/srv/acme', remoteFileName: 'acme-orders-service.jar',
       uploadDirectory: null, buildName: null, composeDirectory: null, composeFiles: [], composeEnvFiles: [], composeProject: null, composeService: null, rebuildImage: false, systemdService: 'acme', restartCommand: null, statusCommand: null,
@@ -108,7 +109,7 @@ try {
   await check('keeps settings, projects, servers, profiles and the saved password', async () => {
     app = await open()
     assert.deepEqual(await facts(app), before)
-    assert.equal((await app.api('serversTest', before.servers[0].id)).status, 'OK')
+    await works(before.servers[0].id)
   })
 
   await check('replaces a saved password with a key when the person presses the button', async () => {
@@ -142,7 +143,7 @@ try {
     await app.close()
     powershell(`Set-LocalUser dmtest -Password (ConvertTo-SecureString ('bB2?' + [guid]::NewGuid()) -AsPlainText -Force)`)
     app = await open()
-    for (const { id } of await app.api('serversList')) assert.equal((await app.api('serversTest', id)).status, 'OK')
+    for (const { id } of await app.api('serversList')) await works(id)
   })
 
   await check('deletes the key file together with its server', async () => {

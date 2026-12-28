@@ -152,9 +152,10 @@ function ServerForm({ initial, keyPath, saved, onClose, onSaved }: { initial: Se
           <option value="PASSWORD">Password</option><option value="KEY">Private key file</option><option value="AGENT">Windows SSH agent</option></select></Field>
         {form.authMethod === 'KEY' && <Field label="Private key file" wide help={form.privateKeyPath === keyPath && keyPath ? 'The key your normal ssh command uses. It is read from this file and never copied.' : 'An OpenSSH key. PuTTY .ppk files may need converting in PuTTYgen.'}>
           <input readOnly placeholder="Click to choose" value={form.privateKeyPath ?? ''} onClick={() => void act(async () => { const path = await api.pickFile(); if (path) set('privateKeyPath', path) })} /></Field>}
+        {/* Above the password, because everybody who types one has to see that the server gets a new line. */}
+        {form.authMethod === 'PASSWORD' && <Check label="Create a key, so the password is needed only once" help={KEY_HELP} checked={createKey} onChange={setCreateKey} />}
         {form.authMethod !== 'AGENT' && <Field wide label={form.authMethod === 'KEY' ? 'Key passphrase' : 'Password'} help={kept ? 'One is saved. Leave empty to keep it.' : form.authMethod === 'KEY' ? 'Leave empty if the key has none.' : 'Encrypted by Windows for your account only.'}>
           <input type="password" autoComplete="new-password" value={secret} onChange={(event) => setSecret(event.target.value)} /></Field>}
-        {form.authMethod === 'PASSWORD' && <Check label="Create a key, so the password is not needed again" help={KEY_HELP} checked={createKey} onChange={setCreateKey} />}
         <Field label="Default folder" wide help="Optional. Suggested when you create a deployment profile."><input placeholder="/root/acme" value={form.defaultDirectory ?? ''} onChange={(event) => set('defaultDirectory', event.target.value || null)} /></Field>
         <Check label="Use sudo" help="Only for users that can run sudo without a password. Not needed for root." checked={form.useSudo} onChange={(value) => set('useSudo', value)} />
       </div>
