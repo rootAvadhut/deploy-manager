@@ -6,6 +6,7 @@ import {
   collateralChanges, composeCommand, findCopy, inspectContainers, listContainers, parseComposeService, runningIds, targetMismatches, type ContainerFacts
 } from './docker'
 import { CancelledError, messageOf, untouched, UserError } from './errors'
+import { hold, lockOf } from './lock'
 import { keepLooking, keepTrying, runDetached, sleep, type Link, type Look } from './link'
 import { remotePath, sh, shJoin } from './shell'
 import { CommandFailedError, UnknownOutcomeError, type SshSession } from './ssh'
@@ -39,6 +40,8 @@ export interface DeployContext {
   profile: DeploymentProfile
   server: Server
   signal: AbortSignal
+  /** Tells this app from the same app on other PCs. */
+  installation: string
   connect(): Promise<SshSession>
   log(text: string, level?: LogLine['level']): void
   /** Runs one step and shows its result. The returned text becomes the step detail. */
@@ -94,6 +97,11 @@ async function remoteSha(ssh: SshSession, path: string): Promise<string> {
 const composeContainers = async (ssh: SshSession, profile: DeploymentProfile): Promise<ContainerFacts[]> =>
   inspectContainers(ssh, (await ssh.must(composeCommand(profile, 'ps', '-aq', profile.composeService!), 'Could not find the service container')).split('\n').filter(Boolean))
 
+/** The full path of the live file. */
+const livePath = (profile: DeploymentProfile): string => posix.join(remotePath(profile.remoteDirectory, 'The remote folder'), remoteFileName(profile.remoteFileName))
+/** Taken before anything is read, so what the checks find cannot be changed by another person meanwhile. */
+const holdTarget = (ctx: DeployContext, link: Link): Promise<() => Promise<void>> => hold(link, lockOf(livePath(ctx.profile), ctx.server, ctx.installation), ctx.log)
+
 /** One slow answer says nothing, so a service only counts as broken after three looks. */
 async function worksNow(look: () => Promise<boolean>): Promise<boolean> {
   for (let turn = 1; turn <= 3; turn++) {
@@ -107,8 +115,8 @@ const NO_WAY_BACK = 'If the new version fails too, the old one is not put back a
 /** Proves that the profile points at the service it claims to. Read-only. */
 export async function checkTarget(ctx: Pick<DeployContext, 'profile' | 'server'>, ssh: SshSession, uploadSize: number): Promise<Target> {
   const { profile } = ctx
-  const directory = remotePath(profile.remoteDirectory, 'The remote folder')
-  const live = posix.join(directory, remoteFileName(profile.remoteFileName))
+  const live = livePath(profile)
+  const directory = posix.dirname(live)
   const warnings: string[] = []
 
   const facts = await ssh.must(
@@ -172,7 +180,7 @@ async function runsAlready(profile: DeploymentProfile, ssh: SshSession, target: 
 export async function examine(ctx: Pick<DeployContext, 'profile' | 'server'>, ssh: SshSession, artifact: Omit<Artifact, 'path' | 'name'>, app: AppFile): Promise<{ target: Target; comparison: LiveComparison }> {
   const { profile } = ctx
   // Read while the other checks run. Without a live file this fails, and then nobody needs it.
-  const live = readLiveApp(ssh, posix.join(remotePath(profile.remoteDirectory, 'The remote folder'), remoteFileName(profile.remoteFileName)))
+  const live = readLiveApp(ssh, livePath(profile))
   live.catch(() => undefined)
   const target = await checkTarget(ctx, ssh, artifact.size)
   assertSameClient(target.liveProfile, artifact.bakedProfile, 'this file')
@@ -427,18 +435,21 @@ const nearOf = (source: string, target: Target): string => (posix.dirname(target
 /** The connection was lost, and the live file is certainly still the one from before. */
 class NotReplacedError extends UserError {}
 
-/** Puts a file in place of the live one. For Tomcat the reload starts here, so its log is read from this moment. */
-async function putFile(ctx: DeployContext, link: Link, source: string, target: Target, sha: string): Promise<Watch> {
+/** Puts a file in place of the live one, but only if that is still the one we know. For Tomcat the reload starts here, so its log is read from this moment. */
+async function putFile(ctx: DeployContext, link: Link, source: string, target: Target, sha: string, known: string | null): Promise<Watch> {
   const near = nearOf(source, target)
   const watch: Watch = { restarts: null, tomcat: null }
   const [live, next] = [sh(target.live), sh(near)]
+  // The lock keeps out other people with this app. This also protects a file that somebody has just copied there by hand.
+  const unchanged = known === null ? `[ ! -e ${live} ]` : `[ "$(sha256sum < ${live} | cut -c1-64)" = ${known} ]`
   try {
     if (ctx.profile.deploymentType === 'TOMCAT') watch.tomcat = await watchTomcat(link.ssh, tomcatOf(ctx.profile))
     if (near !== source) await link.ssh.must(`cp -- ${sh(source)} ${next}`, 'Could not copy the file next to the live one', { timeoutMs: 180_000 })
     // mv within one folder is atomic: the service never sees half a file. A fresh time makes Tomcat notice a restored file too.
     const said = await link.ssh.must(
-      `if [ -f ${live} ]; then chown --reference=${live} ${next} && chmod --reference=${live} ${next}; else chmod 644 ${next}; fi && touch -- ${next} && ${watch.tomcat ? `stat -c %s -- ${sh(tomcatOf(ctx.profile).log)} && ` : ''}mv -f -- ${next} ${live}`,
-      'Could not replace the file and keep its owner. If another user owns it, turn on "Use sudo" for this server')
+      `if [ -f ${live} ]; then chown --reference=${live} ${next} && chmod --reference=${live} ${next}; else chmod 644 ${next}; fi && touch -- ${next} && { ${unchanged} || { echo changed; exit 0; }; } && ${watch.tomcat ? `stat -c %s -- ${sh(tomcatOf(ctx.profile).log)} && ` : ''}mv -f -- ${next} ${live}`,
+      'Could not replace the file and keep its owner. If another user owns it, turn on "Use sudo" for this server', { timeoutMs: 180_000 })
+    if (said === 'changed') throw new UserError('The live file changed just before it was replaced.', 'Someone may have deployed by hand. Ask them, then compare again.')
     if (watch.tomcat && /^\d+$/.test(said)) watch.tomcat.position = Number(said)
   } catch (error) {
     if (!(error instanceof UnknownOutcomeError)) {
@@ -459,7 +470,7 @@ async function putFile(ctx: DeployContext, link: Link, source: string, target: T
 }
 
 /** Every part can be repeated, so a lost connection only means trying again. */
-async function restore(ctx: DeployContext, link: Link, target: Target, point: RestorePoint): Promise<Watch> {
+async function restore(ctx: DeployContext, link: Link, target: Target, point: RestorePoint, known: string | null): Promise<Watch> {
   if (!point.backupPath || !point.previousSha256) throw new UserError('There is no backup to restore.')
   const staged = `${target.work}/restore-${ctx.id}`
   for (let turn = 1; ; turn++) {
@@ -469,7 +480,7 @@ async function restore(ctx: DeployContext, link: Link, target: Target, point: Re
       // The tag goes first: if it fails, the live file is still untouched.
       if (point.rollbackImage && point.imageName) await link.ssh.must(shJoin('docker', 'tag', point.rollbackImage, point.imageName), 'Could not restore the previous image')
     })
-    try { return await putFile(ctx, link, staged, target, point.previousSha256) }
+    try { return await putFile(ctx, link, staged, target, point.previousSha256, known) }
     catch (error) {
       if (!(error instanceof NotReplacedError) || turn === 3) throw error
       ctx.log('The old file was not put back yet. Trying again…', 'warn')
@@ -487,6 +498,7 @@ const savedImageId = async (ssh: SshSession, point: RestorePoint): Promise<strin
 export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<void> {
   const { profile, signal } = ctx
   const link = { connect: ctx.connect } as Link
+  let unlock = async (): Promise<void> => undefined
   let target!: Target
   const state: { incoming: string | null; point: RestorePoint | null; restart: RestartState; changing: boolean } = { incoming: null, point: null, restart: 'NOT_STARTED', changing: false }
   // Never built from local ids: another PC, or a new database, would use the same numbers again.
@@ -495,6 +507,7 @@ export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<vo
   try {
     await ctx.step('connect', async () => { link.ssh = await ctx.connect(); return { detail: `${ctx.server.username}@${ctx.server.host}` } })
     await ctx.step('target', async () => {
+      unlock = await holdTarget(ctx, link)
       const found = await examine(ctx, link.ssh, artifact, await openApp(artifact.path, { withLibraries: true }))
       target = found.target
       if (artifact.comparedWith !== undefined && artifact.comparedWith !== target.currentSha) throw new UserError('The live file is not the one you compared with any more.', 'Someone may have deployed in the meantime. Ask them, then compare again.')
@@ -554,7 +567,7 @@ export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<vo
     let watch!: Watch
     try {
       await ctx.step('replace', async () => {
-        watch = await putFile(ctx, link, state.incoming!, target, artifact.sha256)
+        watch = await putFile(ctx, link, state.incoming!, target, artifact.sha256, target.currentSha)
         state.incoming = null
         // Tomcat reloads as soon as the file changes, so from here on it counts as restarted.
         if (profile.deploymentType === 'TOMCAT') state.restart = 'ENDED'
@@ -579,6 +592,7 @@ export async function deploy(ctx: DeployContext, artifact: Artifact): Promise<vo
   } finally {
     if (link.ssh) {
       if (state.incoming) await link.ssh.exec(`rm -f -- ${sh(state.incoming)} ${sh(nearOf(state.incoming, target))}`).catch(() => undefined)
+      await unlock()
       link.ssh.close()
     }
   }
@@ -617,13 +631,14 @@ async function recover(ctx: DeployContext, link: Link, target: Target, point: Re
   if (restartState === 'UNKNOWN') {
     return new UserError(`It is NOT known whether the site is up. Nothing was undone, because the restart may still be running. ${reason}`, `Press Status on the profile in a few minutes.${point ? ' If the service does not work, use Roll back in Deployment History.' : ''}`)
   }
+  if (!point && restartState === 'NOT_STARTED') return new UserError(`Nothing was deployed. ${reason}`, hint)
   if (!point) return new UserError(`The new version is in place but does not work, and there is no earlier version to go back to. ${reason}`, hint)
   try {
     const old = new Set(target.containers.map((container) => container.id))
-    const { live, oldContainerRunning } = await again(ctx, link, async () => {
+    const { live, sha, oldContainerRunning } = await again(ctx, link, async () => {
       const now = await remoteSha(link.ssh, target.live)
       const running = old.size > 0 && (await composeContainers(link.ssh, ctx.profile)).some((container) => old.has(container.id) && container.running)
-      return { live: (now === newSha && now !== point.previousSha256 ? 'NEW' : now === point.previousSha256 ? 'OLD' : 'OTHER') as LiveFile, oldContainerRunning: running }
+      return { live: (now === newSha && now !== point.previousSha256 ? 'NEW' : now === point.previousSha256 ? 'OLD' : 'OTHER') as LiveFile, sha: now, oldContainerRunning: running }
     })
     // Tomcat reloads as soon as the file changes, whatever step the run had reached.
     const restarted = ctx.profile.deploymentType === 'TOMCAT' && live === 'NEW' ? 'ENDED' : restartState
@@ -635,7 +650,7 @@ async function recover(ctx: DeployContext, link: Link, target: Target, point: Re
         ctx.clearRestorePoint()
         return new UserError(`Someone else replaced ${target.live} during this deployment, so their file was left alone. ${reason}`, `Check Status and ask your colleagues. The version from before is saved at ${point.backupPath}.`)
       case 'FILE_ONLY':
-        await restore(ctx, link, target, point)
+        await restore(ctx, link, target, point, sha)
         ctx.clearRestorePoint()
         return new UserError(`The old version kept running, and its file was put back. ${reason}`, hint)
       case 'LEAVE':
@@ -645,7 +660,7 @@ async function recover(ctx: DeployContext, link: Link, target: Target, point: Re
     }
     ctx.log('Restoring the previous version…', 'warn')
     const imageId = await again(ctx, link, () => savedImageId(link.ssh, point))
-    const watch = await restore(ctx, link, target, point)
+    const watch = await restore(ctx, link, target, point, sha)
     await restart(ctx, link, target, point.rollbackImage ? 'OLD_IMAGE' : 'OLD_FILE')
     const { detail } = await waitHealthy(ctx, link, watch, () => proveOutcome(ctx, link.ssh, target, { sha: point.previousSha256!, imageId }))
     ctx.clearRestorePoint()
@@ -677,12 +692,14 @@ export function expiredBackups(names: string[], fileName: string, keep: number, 
 
 export async function rollback(ctx: DeployContext, point: RestorePoint, deployedSha: string): Promise<void> {
   const link = { connect: ctx.connect } as Link
+  let unlock = async (): Promise<void> => undefined
   let target!: Target
   let imageId: string | null = null
   let changing = false
   try {
     await ctx.step('connect', async () => { link.ssh = await ctx.connect(); return { detail: `${ctx.server.username}@${ctx.server.host}` } })
     await ctx.step('target', async () => {
+      unlock = await holdTarget(ctx, link)
       target = await checkTarget(ctx, link.ssh, 0)
       // The previous file is already there when an earlier rollback stopped halfway, so it can be tried again.
       if (target.currentSha !== deployedSha && target.currentSha !== point.previousSha256) throw new UserError('The file on the server changed after this deployment, so it was not rolled back.', 'Someone may have deployed by hand. Check the server first.')
@@ -692,7 +709,7 @@ export async function rollback(ctx: DeployContext, point: RestorePoint, deployed
     ctx.commit()
     changing = true
     let watch!: Watch
-    await ctx.step('replace', async () => { watch = await restore(ctx, link, target, point); return { detail: 'Previous file restored' } })
+    await ctx.step('replace', async () => { watch = await restore(ctx, link, target, point, target.currentSha); return { detail: 'Previous file restored' } })
     await ctx.step('restart', async () => { await keepOldLog(ctx, link.ssh, target); await restart(ctx, link, target, point.rollbackImage ? 'OLD_IMAGE' : 'OLD_FILE') })
     await ctx.step('health', () => waitHealthy(ctx, link, watch, () => proveOutcome(ctx, link.ssh, target, { sha: point.previousSha256!, imageId })))
     await link.ssh.must(`printf '%s\\n' ${sh(JSON.stringify(ctx.manifest))} > ${sh(recordOf(ctx, target))}`, 'Could not write the release record')
@@ -701,6 +718,7 @@ export async function rollback(ctx: DeployContext, point: RestorePoint, deployed
     if (!changing) throw untouched(error)
     throw new UserError(`THE SITE MAY BE DOWN. The rollback was not confirmed: ${messageOf(error)}`, `Press Status on the profile. You can try Roll back again. ${byHand(ctx.profile, target, point)}`)
   } finally {
+    await unlock()
     link.ssh?.close()
   }
 }

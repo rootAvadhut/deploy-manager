@@ -441,7 +441,7 @@ export class RunManager {
 
   private context(run: ActiveRun, id: number, profile: DeploymentProfile, manifest: Record<string, unknown>, prefix = ''): DeployContext {
     return {
-      id, profile, manifest: { ...manifest, deploymentId: id }, server: this.deps.store.server(profile.serverId), signal: run.controller.signal,
+      id, profile, manifest: { ...manifest, deploymentId: id }, server: this.deps.store.server(profile.serverId), signal: run.controller.signal, installation: this.deps.store.installationId(),
       connect: () => this.connect(run, profile.serverId),
       log: (text, level = 'info') => this.write(run, text, level),
       step: (key, action) => this.step(run, prefix + key, action),

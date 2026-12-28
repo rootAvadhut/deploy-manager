@@ -82,6 +82,20 @@ describe('A new key after a login with a password', () => {
     expect(await login(key('locked-key'), password)).toBe('root')
   })
 
+  it('works for several people at the same moment', async () => {
+    asRoot('rm -rf ~plain/.ssh')
+    const made = await Promise.all([1, 2, 3, 4, 5].map(async () => {
+      const server = await trusted(newStore(), serverInput({ username: 'plain' }), password)
+      return { server, ...(await createServerKey(server, password, join(tempDir(), 'keys'))) }
+    }))
+    expect(keysOf('plain').trim().split('\n')).toHaveLength(5)
+    expect(rightsOf('plain')).toBe('plain 700\nplain 600')
+    for (const { server, path, passphrase } of made) {
+      const ssh = await SshSession.connect({ ...server, authMethod: 'KEY', privateKeyPath: path }, passphrase)
+      expect(await ssh.must('id -un', 'Could not run a command').finally(() => ssh.close())).toBe('plain')
+    }
+  })
+
   it('is not made when the server takes no keys, and nothing is left behind', async () => {
     const folder = join(tempDir(), 'keys')
     const before = keysOf('root')

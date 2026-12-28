@@ -38,7 +38,16 @@ export async function bench(input: ServerInput, secret: string | null) {
   const server = await trusted(store, input, secret)
   const project = store.saveProject(await inspectProject(join(import.meta.dirname, 'project')))
   const connect = (): Promise<SshSession> => SshSession.connect(server, secret)
-  const runs = new RunManager({ store, dataDir, secretFor: () => secret, emit: () => undefined })
+  let hook: { step: string; action(): void } | null = null
+  const runs = new RunManager({
+    store, dataDir, secretFor: () => secret,
+    emit: (_event, payload) => {
+      if (!hook || !('steps' in payload) || !payload.steps.some((step) => step.key === hook!.step && step.status === 'RUNNING')) return
+      const { action } = hook
+      hook = null
+      action()
+    }
+  })
 
   const finished = async (run: RunState, status: RunState['status']): Promise<RunState> => {
     while (runs.active) await sleep(200)
@@ -54,6 +63,8 @@ export async function bench(input: ServerInput, secret: string | null) {
       const { id: _id, projectName: _a, projectPath: _b, serverName: _c, ...rest } = composeProfile({ projectId: project.id, serverId: server.id, healthTimeoutSeconds: 180, ...changes })
       return store.saveProfile(rest satisfies ProfileInput)
     },
+    /** Does something on the server at the moment a step starts, before the app does anything in it. */
+    atStep: (step: string, action: () => void): void => { hook = { step, action } },
     /** Takes a file like one that another developer sent, and returns its number. */
     receive: async (path: string): Promise<number> => (await finished(runs.receive({ path }), 'SUCCESS')).buildIds[0]!,
     /** Compares with the live file first, because the screen does the same. */

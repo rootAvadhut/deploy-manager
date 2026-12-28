@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type {
   BuildRecord, DashboardData, DeploymentProfile, DeploymentRecord, DiscoveredProject, ProfileInput, Received, RunStatus, RunStep,
   Server, ServerInput, Settings
@@ -35,13 +36,17 @@ export class Store {
 
   // Settings
   settings(): Settings {
-    const rows = this.db.prepare('SELECT key, value FROM settings').all() as Row[]
+    const rows = this.db.prepare("SELECT key, value FROM settings WHERE key <> 'installationId'").all() as Row[]
     return { ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((row) => [row['key'], JSON.parse(row['value'])])) }
   }
   saveSettings(settings: Settings): Settings {
     const save = this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     this.db.transaction(() => { for (const [key, value] of Object.entries(settings)) save.run(key, JSON.stringify(value)) })()
     return this.settings()
+  }
+  /** Made once for each installation. Other PCs never have the same one. */
+  installationId(): string {
+    return (this.db.prepare("INSERT INTO settings (key, value) VALUES ('installationId', ?) ON CONFLICT(key) DO UPDATE SET value = value RETURNING value").get(randomUUID()) as Row)['value']
   }
 
   // Projects

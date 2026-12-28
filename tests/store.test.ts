@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DeploymentProfile, ProfileInput, ServerInput } from '@shared/types'
 import { placeOf } from '../src/main/core/deploy'
+import { lockOf } from '../src/main/core/lock'
 import { RunManager } from '../src/main/core/runs'
 import { openDatabase } from '../src/main/db/database'
 import { Store } from '../src/main/db/store'
@@ -67,6 +68,18 @@ describe('Rollback rules', () => {
     const id = store.startDeployment({ kind: 'DEPLOY', build: null, rollbackOf: null, profile, artifactName: 'a.jar', artifactSha256: 'x' })
     store.markInterrupted()
     expect(store.deployment(id).status).toBe('INTERRUPTED')
+  })
+})
+
+describe('Installation', () => {
+  it('has one lasting id of its own, which is not a setting', () => {
+    const id = store.installationId()
+    expect(store.installationId()).toBe(id)
+    expect(Object.keys(store.settings())).not.toContain('installationId')
+    const [mine, other] = [id, 'another PC'].map((installation) => lockOf('/srv/acme/a.jar', server, installation))
+    expect(mine!.file).toBe('/srv/acme/.deploy-manager-a.jar.lock')
+    expect(other!.file).toBe(mine!.file)
+    expect(other!.token).not.toBe(mine!.token)
   })
 })
 

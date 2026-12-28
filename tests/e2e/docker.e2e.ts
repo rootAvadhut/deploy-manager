@@ -7,18 +7,18 @@ import { answer, apps, asRoot, bench, password, serverInput, sleep, type Bench }
 const ORDERS = 'http://localhost:8081/'
 const BILLING = 'http://localhost:8082/'
 const containerOf = (service: string): string => asRoot(`docker compose --project-directory /root/acme ps -q ${service}`)
-const jar = (release: string): string => join(apps, release, 'acme-orders-service.jar')
+const jar = (release: string, service = 'orders-service'): string => join(apps, release, `acme-${service}.jar`)
+const newProfile = (app: Bench, service: string): DeploymentProfile => app.profile({
+  name: service, modulePath: service, remoteDirectory: `/root/acme/${service}`, remoteFileName: `acme-${service}.jar`, composeService: service
+})
 
 let test: Bench
 let orders: DeploymentProfile
 let billing: DeploymentProfile
 beforeAll(async () => {
   test = await bench(serverInput(), password)
-  const profile = (service: string): DeploymentProfile => test.profile({
-    name: service, modulePath: service, remoteDirectory: `/root/acme/${service}`, remoteFileName: `acme-${service}.jar`, composeService: service
-  })
-  orders = profile('orders-service')
-  billing = profile('billing-service')
+  orders = newProfile(test, 'orders-service')
+  billing = newProfile(test, 'billing-service')
 })
 
 describe('Docker Compose on a real server, login with a password', () => {
@@ -91,5 +91,15 @@ describe('Docker Compose on a real server, login with a password', () => {
     expect(run.error).toContain('Not started: billing-service.')
     expect([await answer(ORDERS), await answer(BILLING)]).toEqual(['three', 'three'])
     expect(containerOf('billing-service')).toBe(second)
+  })
+
+  it('lets two people deploy different services at the same moment', async () => {
+    const other = await bench(serverInput(), password)
+    const theirs = newProfile(other, 'billing-service')
+    const [mine, their] = [await test.receive(jar('two')), await other.receive(jar('two', 'billing-service'))]
+    const [first, second] = await Promise.all([test.deploy(mine, orders), other.deploy(their, theirs)])
+    await Promise.all([test.finished(first, 'SUCCESS'), other.finished(second, 'SUCCESS')])
+    expect([await answer(ORDERS), await answer(BILLING)]).toEqual(['two', 'two'])
+    expect(asRoot("find /root/acme -name '*.lock'"), 'no lock is left behind').toBe('')
   })
 })

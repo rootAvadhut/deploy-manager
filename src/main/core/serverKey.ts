@@ -1,20 +1,20 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { utils } from 'ssh2'
 import type { Server } from '@shared/types'
 import { messageOf, UserError } from './errors'
+import { person } from './person'
 import { sh } from './shell'
 import { SshSession } from './ssh'
 
 /**
  * Adds one line at the end and never rewrites the file, so nobody else can lose their login.
- * What is new gets its rights at once: umask alone is not enough, because a default ACL on the home folder overrides it.
+ * Several people can do this at the same moment, so nothing here may empty the file. What is new gets its rights at once: umask alone is not enough, because a default ACL on the home folder overrides it.
  */
 export const addKeyCommand = (publicKey: string): string => [
-  'umask 077; D=~/.ssh; F=$D/authorized_keys; { [ -d "$D" ] || { mkdir "$D" && chmod 700 "$D"; }; }',
-  '{ [ -e "$F" ] || { : > "$F" && chmod 600 "$F"; }; }',
+  'umask 077; D=~/.ssh; F=$D/authorized_keys; { [ -d "$D" ] || { mkdir "$D" 2>/dev/null && chmod 700 "$D"; } || [ -d "$D" ]; }',
+  '{ [ -e "$F" ] || { : >> "$F" && chmod 600 "$F"; }; }',
   '{ [ ! -s "$F" ] || [ -z "$(tail -c 1 "$F")" ] || echo >> "$F"; }',
   `printf '%s\\n' ${sh(publicKey)} >> "$F"`,
   '{ restorecon -F "$D" "$F" 2>/dev/null || true; }'
@@ -26,7 +26,7 @@ export const addKeyCommand = (publicKey: string): string => [
  */
 export async function createServerKey(server: Server, password: string, folder: string): Promise<{ path: string; passphrase: string }> {
   const passphrase = randomBytes(24).toString('base64url')
-  const comment = `deploy-manager ${userInfo().username}@${hostname()}`.replace(/[^\w .@-]/g, '_')
+  const comment = `deploy-manager ${person()}`
   const path = join(folder, `server-${server.id}-${randomBytes(4).toString('hex')}`)
   try {
     // With sudo the key would go to root instead of this user.
