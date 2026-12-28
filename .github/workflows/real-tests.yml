@@ -1,0 +1,46 @@
+# Deploys small Spring Boot apps to real servers: Linux machines that GitHub deletes afterwards.
+name: Real tests
+on:
+  push:
+    branches: [main, 'test/**']
+permissions:
+  contents: read
+jobs:
+  server:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [login, docker, tomcat, systemd]
+    env:
+      E2E_APPS: /tmp/e2e-apps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the apps
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          mkdir -p "$E2E_APPS"
+          build() { # folder, release, client
+            mvn -q -B -ntp -f tests/e2e/project/pom.xml clean package -Drelease="$2" -Dclient="$3"
+            mkdir "$E2E_APPS/$1"
+            cp tests/e2e/project/*/target/*.[jw]ar "$E2E_APPS/$1/"
+          }
+          build one one clientone
+          build two two clientone
+          build broken broken clientone
+          build clienttwo one clienttwo
+          mvn -q -B -ntp dependency:copy -Dartifact=org.apache.tomcat:tomcat:9.0.55:tar.gz -DoutputDirectory="$E2E_APPS"
+      - name: Prepare the server
+        run: sudo -E bash tests/e2e/server.sh ${{ matrix.part }} "$E2E_APPS"
+      - name: Run the tests
+        run: npx vitest run --config vitest.e2e.config.ts tests/e2e/${{ matrix.part }}.e2e.ts
+      - name: Show the results
+        if: always()
+        run: node tests/e2e/results.mjs dist/e2e.json
