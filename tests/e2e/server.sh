@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Turns the throwaway Linux machine of a GitHub workflow into a server like the ones people deploy to.
-# usage: sudo -E tests/e2e/server.sh login|docker|tomcat|systemd <folder with the built apps>
+# usage, as root: tests/e2e/server.sh login|docker|tomcat|systemd <folder with the built apps>
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "::error::This changes logins and services, so it only runs on a throwaway GitHub machine, not here (${GITHUB_ACTIONS:-}, ${RUNNER_ENVIRONMENT:-})."; exit 1; }
 part=$1 apps=$2
@@ -40,6 +40,8 @@ logins() {
   local common='PermitRootLogin yes\nUsePAM yes\nSubsystem sftp internal-sftp\nStrictModes yes'
   printf "Port 2222\n$common\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\nPidFile /run/sshd/2222.pid\n" > /etc/ssh/e2e-2222
   printf "Port 2223\n$common\nPasswordAuthentication no\nKbdInteractiveAuthentication yes\nPubkeyAuthentication no\nPidFile /run/sshd/2223.pid\n" > /etc/ssh/e2e-2223
+  # New versions stop answering an address after a few wrong logins, and these tests make many of them on purpose.
+  if /usr/sbin/sshd -t -f /etc/ssh/e2e-2222 -o 'PerSourcePenalties no'; then echo 'PerSourcePenalties no' | tee -a /etc/ssh/e2e-2222 >> /etc/ssh/e2e-2223; fi
   for port in 2222 2223; do /usr/sbin/sshd -f "/etc/ssh/e2e-$port"; done
 }
 

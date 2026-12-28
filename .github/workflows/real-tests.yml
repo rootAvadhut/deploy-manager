@@ -38,7 +38,9 @@ jobs:
           build clienttwo one clienttwo
           mvn -q -B -ntp dependency:copy -Dartifact=org.apache.tomcat:tomcat:9.0.55:tar.gz -DoutputDirectory="$E2E_APPS"
       - name: Prepare the server
-        run: sudo -E bash tests/e2e/server.sh ${{ matrix.part }} "$E2E_APPS"
+        run: |
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ENV="$GITHUB_ENV" JAVA_HOME="$JAVA_HOME" \
+            bash tests/e2e/server.sh ${{ matrix.part }} "$E2E_APPS"
       - name: Run the tests
         run: npx vitest run --config vitest.e2e.config.ts tests/e2e/${{ matrix.part }}.e2e.ts
       - name: Show the results
