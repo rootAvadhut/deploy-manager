@@ -4,21 +4,25 @@ A Windows desktop app that builds Spring Boot projects and deploys them to Linux
 
 It works with Docker Compose services, Tomcat web apps, systemd services and your own restart commands. Nothing is installed on the server.
 
-> **Early version.** A Docker deployment has worked on a live server. A Tomcat deployment, the automatic rollback and the Roll back button have not run on a real server yet. Try them on a test server first.
+> **Early version.** Deployments, the automatic rollback and Roll back are tested on real Linux servers that exist only for the test. On a live server only one Docker deployment has run so far. Try your own setup on a test server first.
 
 ## What has been verified
 
 | Area | State |
 |---|---|
 | Scanning real projects, Git details, real Maven builds | Verified |
-| Login with an existing SSH key, finding Docker stacks and Tomcat apps | Verified on a real server |
-| All checks before a deployment, for Docker and Tomcat | Verified on a real server, read-only |
-| Files from other developers, compared with the live files | Verified on a real server, read-only |
-| Logs of six services at once, also after a lost connection | Verified on a real server, read-only |
-| Docker deployment: upload, backup, replace, restart, health | Worked once on a live server |
-| Tomcat deployment, automatic rollback and Roll back | **Never run on a real server** |
+| Login with a password, a key, a key with a passphrase, and with sudo | Tested on test servers |
+| Creating a key after a login with a password | Tested on test servers, and in the installed app |
+| Docker Compose, Tomcat 9 and systemd: deployment, automatic rollback and Roll back | Tested on test servers |
+| Two services in one run, and a connection lost during a restart | Tested on test servers with Docker Compose |
+| Installing a new version over an old one | Tested on Windows, from 0.2.0. Settings, projects, servers, profiles and the saved password stay |
+| Docker deployment on a live server | Worked once |
+| Tomcat or systemd deployment, automatic rollback and Roll back on a live server | **Never run** |
+| Checks before a deployment, comparing files, logs of six services at once | Verified on a live server, read-only |
 | Download from a real Google Drive link | **Not tested** |
 | Gradle projects | Detected, but a build was **never tried on a real one** |
+
+The test servers are Linux machines of GitHub with a real SSH server, Docker, Tomcat 9.0.55 and systemd. They run small Spring Boot 2.7 apps and are deleted afterwards. See [the latest runs](https://github.com/rootAvadhut/deploy-manager/actions/workflows/real-tests.yml).
 
 ## Install
 
@@ -29,7 +33,7 @@ You need 64-bit Windows and Git. To build your projects, the PC also needs a JDK
 ## First use
 
 1. **Projects:** press Scan a folder, choose the folder with your clones, then tick the ones you want. Nothing in them is changed.
-2. **Servers:** press Add server and paste your SSH command, for example `ssh -p 22 root@10.0.0.1`. The key your normal `ssh` command uses is filled in. Without a key you log in with a password. If the server accepts only keys, the app says so and does not send the password. Keep Production if real clients use the server.
+2. **Servers:** press Add server and paste your SSH command, for example `ssh -p 22 root@10.0.0.1`. The key your normal `ssh` command uses is filled in. Without a key you log in with a password once, and the app creates a key for the next time. If the server accepts only keys, the app says so and does not send the password. Keep Production if real clients use the server.
 3. **Deployment Profiles:** press Set up from server, choose what runs there and the clone that builds it. A Docker stack creates one profile per service. A Tomcat app creates one profile, and you check its name and upload folder.
 4. **Build Manager:** choose the clone, one or more services and the destination, then press Build & Deploy.
 
@@ -46,6 +50,16 @@ To only build, press Build only. To deploy an older build again, open Deployment
 5. Try Roll back once, while you are still watching.
 
 If the app says **THE SITE MAY BE DOWN**, it also shows the exact commands that put the old version back by hand.
+
+## Login without a password
+
+Keep "Create a key, so the password is needed only once" ticked when you add a server with a password. For a server you already have, press Test connection, then Create a key. The app then does this:
+
+1. It logs in with the password and adds one line to `~/.ssh/authorized_keys` of that user. Other lines are not changed.
+2. It logs in with the new key to prove that it works.
+3. It deletes the saved password from your PC. If a step fails, the password stays in use and the app says why.
+
+The password of the server does not change, so keep it somewhere safe. You need it again on another PC. The key belongs to this app, so your normal `ssh` command does not use it. To take the access away, delete the line with `deploy-manager` and your PC name from `authorized_keys` on the server. Removing the server from the app deletes the key on your PC, but not that line.
 
 ## A file from another developer
 
@@ -114,10 +128,11 @@ Many Dockerfiles copy the JAR into the image. A plain restart would start the ol
 | What | Where |
 |---|---|
 | Database, logs and built files | `%APPDATA%\Deploy Manager` |
+| Keys that the app created | `%APPDATA%\Deploy Manager\keys`, encrypted |
 | Backups on the server | `.deploy-manager/backups` inside the remote folder, or inside the upload folder for Tomcat. The newest 5 stay |
 | Kept Docker images | `deploy-manager/rollback:<date>-<code>` |
 
-Passwords and key passphrases are encrypted by Windows for your user account. Private key files stay where they are. Only their path is stored.
+Passwords and key passphrases are encrypted by Windows for your user account. Your own private key files stay where they are. Only their path is stored.
 
 ## Develop
 
@@ -136,6 +151,7 @@ npm run dev
 | `npm run typecheck` | Type check |
 | `npm test` | Unit tests |
 | `npm run check:live` | Read-only checks against real projects and servers. Each file in `tests/live` names the variables it needs. Set `LIVE_BUILDS` only for throwaway clones |
+| Workflow "Real tests" | Starts with every push to `main` or a `test/` branch. It deploys to real servers and updates an installed 0.2.0, on machines that GitHub deletes afterwards |
 | `npm run dist` | All checks, then the Windows installer in `dist` |
 
 ## Limits
