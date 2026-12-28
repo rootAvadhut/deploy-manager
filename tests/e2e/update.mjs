@@ -37,7 +37,14 @@ async function open() {
     else if (message.method === 'Runtime.exceptionThrown') problems.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text)
     else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') problems.push(message.params.args.map((item) => item.value ?? item.description).join(' '))
   })
-  const send = (method, params = {}) => new Promise((done) => { waiting.set(++count, done); socket.send(JSON.stringify({ id: count, method, params })) })
+  // An app that closes or crashes never answers, so everybody who waits gets this instead.
+  const closed = { result: { exceptionDetails: { text: 'The app closed.' } } }
+  socket.addEventListener('close', () => { for (const done of waiting.values()) done(closed) })
+  const send = (method, params = {}) => new Promise((done) => {
+    if (socket.readyState !== WebSocket.OPEN) return done(closed)
+    waiting.set(++count, done)
+    socket.send(JSON.stringify({ id: count, method, params }))
+  })
   await send('Runtime.enable')
   const run = async (expression) => {
     const { result } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
@@ -60,7 +67,7 @@ async function open() {
     click: async (text) => { await until(text); await run(`(() => { const found = [...${top}.querySelectorAll('button, nav a')].find((item) => item.textContent.trim() === ${JSON.stringify(text)}); if (!found) throw new Error('No button ' + ${JSON.stringify(text)}); found.click() })()`) },
     type: (label, value) => run(`(() => { const found = [...${top}.querySelectorAll('label')].find((item) => item.textContent.trim().startsWith(${JSON.stringify(label)})); const input = found.htmlFor ? document.getElementById(found.htmlFor) : found.querySelector('input, select');
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })) })()`),
-    close: async () => { await send('Browser.close').catch(() => undefined); for (let turn = 0; processes() > 0; turn++) { assert(turn < 60, 'the app did not close'); await sleep(500) } }
+    close: async () => { await send('Browser.close'); for (let turn = 0; processes() > 0; turn++) { assert(turn < 60, 'the app did not close'); await sleep(500) } }
   }
 }
 
@@ -68,6 +75,12 @@ const passed = []
 let now = ''
 async function check(title, work) { now = title; const started = Date.now(); await work(); passed.push(`passed: ${title} (${Math.round((Date.now() - started) / 1000)}s)`); console.log(passed.at(-1)) }
 const annotate = (level, title, text) => console.log(`::${level} title=${title}::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`)
+
+// Also when the script stops in the middle, the run shows how far it came.
+process.on('exit', (code) => {
+  if (code === 13) annotate('error', now, 'The script waited for an answer that never came.')
+  annotate('notice', 'Update over an older version', passed.join('\n') || 'nothing passed')
+})
 
 const server = { name: 'Old server', host: '127.0.0.1', port: 22, username: 'dmtest', authMethod: 'PASSWORD', privateKeyPath: null, defaultDirectory: '/srv/acme', environment: 'DEVELOPMENT', useSudo: false }
 const facts = async (app) => ({
@@ -157,5 +170,5 @@ try {
 } catch (error) {
   annotate('error', now, `${error.stack ?? error}\n${app?.problems.join('\n') ?? ''}`)
   process.exitCode = 1
-} finally { annotate('notice', 'Update over an older version', passed.join('\n') || 'nothing passed') }
+}
 process.exit()
