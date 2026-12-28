@@ -51,7 +51,7 @@ function start(): void {
     secrets: (serverId) => { const secret = secretFor(serverId); return secret ? [secret] : [] }, emit: (update) => send('logs:update', update)
   })
   const api = createApi({
-    store, runs, logs, secretFor,
+    store, runs, logs, secretFor, keysDir: join(app.getPath('userData'), 'keys'),
     pickDirectory: async () => (await dialog.showOpenDialog(window!, { properties: ['openDirectory'] })).filePaths[0] ?? null,
     pickFile: async () => (await dialog.showOpenDialog(window!, { properties: ['openFile', 'showHiddenFiles'] })).filePaths[0] ?? null,
     pickReceived: async () => (await dialog.showOpenDialog(window!, { properties: ['openFile'], defaultPath: app.getPath('downloads'), filters: [{ name: 'ZIP, JAR or WAR', extensions: ['zip', 'jar', 'war'] }, { name: 'All files', extensions: ['*'] }] })).filePaths[0] ?? null,

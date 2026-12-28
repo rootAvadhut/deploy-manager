@@ -390,6 +390,8 @@ export interface Api {
   serversDefaultKey(): Promise<string | null>
   serversTest(id: number): Promise<ConnectionTest>
   serversTrust(id: number, fingerprint: string): Promise<Server>
+  /** Replaces the saved password with a new key that only this app uses. */
+  serversCreateKey(id: number): Promise<Server>
   serversContainers(id: number): Promise<RemoteContainer[]>
   serversWebApps(id: number): Promise<RemoteWebApp[]>
   serversStack(id: number, projectId: number, stack: RemoteStack): Promise<StackService[]>
@@ -427,7 +429,7 @@ export interface Api {
 export const API_METHODS = [
   'dashboard', 'settingsGet', 'settingsSave', 'toolsDetect', 'pickDirectory', 'pickFile', 'openFolder',
   'projectsList', 'projectsScan', 'projectsRegister', 'projectsRefresh', 'projectsRemove', 'projectsBranches', 'projectsSwitchBranch',
-  'serversList', 'serversSave', 'serversRemove', 'serversDefaultKey', 'serversTest', 'serversTrust', 'serversContainers', 'serversWebApps', 'serversStack',
+  'serversList', 'serversSave', 'serversRemove', 'serversDefaultKey', 'serversTest', 'serversTrust', 'serversCreateKey', 'serversContainers', 'serversWebApps', 'serversStack',
   'profilesList', 'profilesSave', 'profilesRemove', 'profilesPreview', 'profilesStatus', 'logsSet',
   'runsStart', 'runsDeployBuild', 'runsRollback', 'runsChooseArtifact', 'runsCancel', 'runsList', 'runsLog',
   'receivedStart', 'receivedPick', 'receivedList', 'buildsCompare', 'buildsList', 'buildsLog', 'deploymentsList', 'deploymentsLog', 'deploymentsOldLog'

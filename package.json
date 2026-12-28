@@ -1,7 +1,7 @@
 {
   "name": "deploy-manager",
   "productName": "Deploy Manager",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Build Spring Boot projects and deploy them to Linux servers over SSH",
   "main": "out/main/index.js",

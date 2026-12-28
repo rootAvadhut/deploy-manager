@@ -1,4 +1,4 @@
-# Deploys small Spring Boot apps to real servers: Linux machines that GitHub deletes afterwards.
+# Deploys small Spring Boot apps to real servers, and updates an installed app. All machines are deleted by GitHub afterwards.
 name: Real tests
 on:
   push:
@@ -46,3 +46,21 @@ jobs:
       - name: Show the results
         if: always()
         run: node tests/e2e/results.mjs dist/e2e.json
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run dist -- --publish never
+      - name: Prepare the server
+        run: ./tests/e2e/server.ps1
+      - name: Update an installed 0.2.0 and use the new version
+        shell: bash
+        run: |
+          curl -sSfLO "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.2.0/Deploy-Manager-Setup-0.2.0.exe"
+          version=$(node -p "require('./package.json').version")
+          node tests/e2e/update.mjs Deploy-Manager-Setup-0.2.0.exe "dist/Deploy-Manager-Setup-$version.exe" "$version"

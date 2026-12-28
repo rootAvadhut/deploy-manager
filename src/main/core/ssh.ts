@@ -61,7 +61,7 @@ function explain(error: Error & { level?: string; code?: string }): UserError {
 /** One SSH connection. Commands run without a terminal, so nothing can stop to ask a question. */
 export class SshSession {
   private lost: Error | null = null
-  private constructor(private readonly client: Client, readonly server: Server) {
+  private constructor(private readonly client: Client, readonly server: Server, /** The server also lets people in with a key. */ readonly acceptsKeys: boolean) {
     client.on('error', (error) => { this.lost = error })
     client.on('close', () => { this.lost ??= new Error('The SSH connection was closed.') })
   }
@@ -101,7 +101,7 @@ export class SshSession {
         return false
       }
       client.on('keyboard-interactive', (_name, _instructions, _language, prompts, finish) => finish(prompts.map((prompt) => (prompt.echo ? '' : secret ?? ''))))
-      client.once('ready', () => { client.removeListener('error', failed); resolve(new SshSession(client, server)) })
+      client.once('ready', () => { client.removeListener('error', failed); resolve(new SshSession(client, server, accepted?.includes('publickey') ?? false)) })
       const failed = (error: Error & { level?: string }): void => { client.end(); reject(refused ?? (error.level === 'client-authentication' ? refusedLogin(server.authMethod, accepted ?? []) : explain(error))) }
       client.on('error', failed)
       try { client.connect(config) }

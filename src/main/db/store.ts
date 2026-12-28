@@ -97,10 +97,10 @@ export class Store {
         const before = this.server(id)
         this.db.prepare(`UPDATE servers SET name=@name, host=@host, port=@port, username=@username, auth_method=@authMethod, private_key_path=@privateKeyPath,
           default_directory=@defaultDirectory, environment=@environment, use_sudo=@useSudo WHERE id=@id`).run(values)
-        // Another address is another machine: it must be trusted again, and it must not receive the old password.
+        // Another address is another machine: it must be trusted again, and it must not receive the old password. The passphrase of a key never leaves this PC.
         if (before.host !== input.host || before.port !== input.port) {
           this.db.prepare('UPDATE servers SET host_fingerprint = NULL WHERE id = ?').run(id)
-          if (secret === undefined) secret = null
+          if (secret === undefined && before.authMethod !== 'KEY') secret = null
         }
         if (before.authMethod !== input.authMethod && secret === undefined) secret = null
       }

@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import type { Api, ConnectionTest, Project } from '@shared/types'
 import type { Store, StoredProject } from './db/store'
 import { detectTools } from './core/tools'
@@ -14,6 +14,7 @@ import { confirmationPhrase, RunManager } from './core/runs'
 import { sh, shJoin } from './core/shell'
 import { HostKeyError, SshSession } from './core/ssh'
 import { alreadyKnown, defaultKeyPath } from './core/sshHome'
+import { createServerKey } from './core/serverKey'
 import { readStack } from './core/stack'
 import { describeAnswer, httpCode, listWebApps, tomcatOf } from './core/tomcat'
 import { encryptSecret } from './secrets'
@@ -24,6 +25,8 @@ export interface ApiDependencies {
   runs: RunManager
   logs: LogWatcher
   secretFor(serverId: number): string | null
+  /** Where the keys are that this app made. */
+  keysDir: string
   pickDirectory(): Promise<string | null>
   pickFile(): Promise<string | null>
   pickReceived(): Promise<string | null>
@@ -51,7 +54,7 @@ async function readLog(path: string): Promise<string> {
   } finally { await file.close() }
 }
 
-export function createApi({ store, runs, logs, secretFor, ...ui }: ApiDependencies): Api {
+export function createApi({ store, runs, logs, secretFor, keysDir, ...ui }: ApiDependencies): Api {
   const withGit = async (project: StoredProject): Promise<Project> => {
     if (!existsSync(project.path)) return { ...project, git: null, status: 'MISSING', statusMessage: 'The folder no longer exists.' }
     try { return { ...project, git: await readGitInfo(project.path), status: 'READY', statusMessage: null } }
@@ -61,6 +64,10 @@ export function createApi({ store, runs, logs, secretFor, ...ui }: ApiDependenci
   const session = async <T>(serverId: number, work: (ssh: SshSession) => Promise<T>): Promise<T> => {
     const ssh = await SshSession.connect(store.server(serverId), secretFor(serverId))
     try { return await work(ssh) } finally { ssh.close() }
+  }
+  /** A key this app made is of no use once its server is removed or logs in another way. A person's own key is never touched. */
+  const dropUnusedKey = (path: string | null): void => {
+    if (path && dirname(path) === keysDir && !store.servers().some((server) => server.privateKeyPath === path)) rmSync(path, { force: true })
   }
 
   return {
@@ -108,9 +115,16 @@ export function createApi({ store, runs, logs, secretFor, ...ui }: ApiDependenci
     serversList: async () => store.servers(),
     serversSave: async (input) => {
       const { secret, ...server } = schemas.server.parse(input)
-      return store.saveServer(server, secret === undefined ? undefined : secret === '' ? null : encryptSecret(secret))
+      const oldKey = server.id === undefined ? null : store.server(server.id).privateKeyPath
+      const saved = store.saveServer({ ...server, privateKeyPath: server.authMethod === 'KEY' ? server.privateKeyPath : null }, secret === undefined ? undefined : secret === '' ? null : encryptSecret(secret))
+      dropUnusedKey(oldKey)
+      return saved
     },
-    serversRemove: async (id) => store.removeServer(schemas.id.parse(id)),
+    serversRemove: async (id) => {
+      const { id: serverId, privateKeyPath } = store.server(schemas.id.parse(id))
+      store.removeServer(serverId)
+      dropUnusedKey(privateKeyPath)
+    },
     serversDefaultKey: async () => defaultKeyPath(),
     serversTest: async (id) => {
       const serverId = schemas.id.parse(id)
@@ -135,6 +149,13 @@ export function createApi({ store, runs, logs, secretFor, ...ui }: ApiDependenci
       }
     },
     serversTrust: async (id, fingerprint) => store.trustServer(schemas.id.parse(id), schemas.fingerprint.parse(fingerprint)),
+    serversCreateKey: async (id) => {
+      const server = store.server(schemas.id.parse(id))
+      const password = secretFor(server.id)
+      if (server.authMethod !== 'PASSWORD' || !password) throw new UserError('A key can only be created for a server with a saved password.')
+      const key = await createServerKey(server, password, keysDir)
+      return store.saveServer({ ...server, authMethod: 'KEY', privateKeyPath: key.path }, encryptSecret(key.passphrase))
+    },
     serversContainers: (id) => session(schemas.id.parse(id), listContainers),
     serversWebApps: (id) => session(schemas.id.parse(id), listWebApps),
     serversStack: (id, projectId, stack) => {

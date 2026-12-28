@@ -1,0 +1,41 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { hostname, userInfo } from 'node:os'
+import { join } from 'node:path'
+import { utils } from 'ssh2'
+import type { Server } from '@shared/types'
+import { messageOf, UserError } from './errors'
+import { sh } from './shell'
+import { SshSession } from './ssh'
+
+/** Adds one line at the end and never rewrites the file, so nobody else can lose their login. */
+export const addKeyCommand = (publicKey: string): string =>
+  `umask 077; F=~/.ssh/authorized_keys; mkdir -p ~/.ssh && { [ ! -s "$F" ] || [ -z "$(tail -c 1 "$F")" ] || echo >> "$F"; } && printf '%s\\n' ${sh(publicKey)} >> "$F" && { restorecon -F ~/.ssh "$F" 2>/dev/null || true; }`
+
+/**
+ * Makes a key for one server, adds it there with the password, and proves that it works.
+ * The key file is encrypted. Its random passphrase is returned, so that Windows can keep it like a password.
+ */
+export async function createServerKey(server: Server, password: string, folder: string): Promise<{ path: string; passphrase: string }> {
+  const passphrase = randomBytes(24).toString('base64url')
+  const comment = `deploy-manager ${userInfo().username}@${hostname()}`.replace(/[^\w .@-]/g, '_')
+  const path = join(folder, `server-${server.id}-${randomBytes(4).toString('hex')}`)
+  try {
+    // With sudo the key would go to root instead of this user.
+    const ssh = await SshSession.connect({ ...server, useSudo: false }, password)
+    try {
+      if (!ssh.acceptsKeys) throw new UserError('This server does not accept SSH keys.')
+      const pair = utils.generateKeyPairSync('ed25519', { comment, passphrase, cipher: 'aes256-ctr', rounds: 16 })
+      await mkdir(folder, { recursive: true })
+      await writeFile(path, pair.private, { mode: 0o600, flag: 'wx' })
+      await ssh.must(addKeyCommand(pair.public), 'The key could not be added on the server')
+    } finally { ssh.close() }
+    const proof = await SshSession.connect({ ...server, authMethod: 'KEY', privateKeyPath: path }, passphrase)
+      .catch((error: unknown) => { throw new UserError(`The key was added, but the server does not accept it: ${messageOf(error)}`) })
+    proof.close()
+    return { path, passphrase }
+  } catch (error) {
+    await rm(path, { force: true })
+    throw new UserError(`No key was created, so the password stays in use. ${messageOf(error)}`, error instanceof UserError ? error.hint : null)
+  }
+}

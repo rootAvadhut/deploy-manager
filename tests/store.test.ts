@@ -41,6 +41,13 @@ describe('Saved servers', () => {
     expect(store.saveServer({ ...server, id, name: 'Renamed' }, undefined)).toMatchObject({ hasSecret: true, hostFingerprint: 'SHA256:abc' })
     expect(store.saveServer({ ...server, id, host: '10.0.0.2' }, undefined)).toMatchObject({ hasSecret: false, hostFingerprint: null })
   })
+  it('keeps the passphrase of a key when the address changes, because it never leaves this PC', () => {
+    const { id } = store.servers()[0]!
+    const withKey = { ...server, id, authMethod: 'KEY' as const, privateKeyPath: 'C:\\keys\\server-1' }
+    store.saveServer(withKey, Buffer.from('passphrase'))
+    expect(store.saveServer({ ...withKey, host: '10.0.0.2' }, undefined)).toMatchObject({ hasSecret: true, hostFingerprint: null })
+    expect(store.saveServer({ ...server, id, host: '10.0.0.2' }, undefined)).toMatchObject({ authMethod: 'PASSWORD', hasSecret: false })
+  })
   it('cannot be removed while a profile uses it', () => expect(() => store.removeServer(profile.serverId)).toThrow(/lead DEV/))
 })
 

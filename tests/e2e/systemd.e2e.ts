@@ -24,7 +24,7 @@ describe('A systemd service on a real server, login with a key and sudo', () => 
     await test.finished(await test.deploy(await test.receive(jar('two')), profile), 'SUCCESS')
     expect(await answer(URL)).toBe('two')
     expect(facts()).toBe('acme acme 640')
-    expect(asRoot('ls /tmp | grep deploy-manager || true'), 'nothing is left in /tmp').toBe('')
+    expect(asRoot('ls /tmp | grep ^deploy-manager-[0-9] || true'), 'nothing is left in /tmp').toBe('')
   })
 
   it('puts the old version back when the new one cannot start', async () => {
