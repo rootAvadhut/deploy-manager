@@ -80,7 +80,8 @@ export function BuildManager({ target }: { target: Target }): ReactNode {
   const makesFile = action === 'PACKAGE' || action === 'CLEAN_PACKAGE' || action === 'CUSTOM'
 
   if (!data) return <Waiting error={error} />
-  if (data.projects.length === 0) return <><PageHeader title="Build Manager" /><Empty title="No projects to build" action={<Button look="primary" onClick={() => go('projects')}>Add projects</Button>}>Add a project first, then build it here.</Empty></>
+  if (data.projects.length === 0) return <><PageHeader title="Build Manager"><Button onClick={() => go('received')}>Deploy a file you received</Button></PageHeader>
+    {shown ? <RunView run={shown} /> : <Empty title="No projects to build" action={<Button look="primary" onClick={() => go('projects')}>Add projects</Button>}>Add a project first, then build it here.</Empty>}</>
   const git = project?.git
   const first = destination?.profiles[0]
   const all = destination ? modules.filter((module) => destination.profiles.some((item) => item.modulePath === module.path)) : modules

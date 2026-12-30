@@ -25,7 +25,8 @@ export class Updates {
 
   /** Loaded late, because it takes about a second and the window should not wait for it. */
   private async load(): Promise<AppUpdater> {
-    const { autoUpdater } = await import('electron-updater')
+    // It is a CommonJS module that makes autoUpdater late, so only its default export has it.
+    const { autoUpdater } = (await import('electron-updater')).default
     autoUpdater.logger = null
     autoUpdater.on('download-progress', ({ percent }) => { if (Math.floor(percent) !== this.state.percent) this.set({ percent: Math.floor(percent) }) })
     return autoUpdater
