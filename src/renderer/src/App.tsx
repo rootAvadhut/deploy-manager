@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { FolderGit2, Hammer, History, Inbox, LayoutDashboard, Moon, ScrollText, Route, Server, Settings as Cog, Sun, X } from 'lucide-react'
+import { Download, FolderGit2, Hammer, History, Inbox, LayoutDashboard, Moon, ScrollText, Route, Server, Settings as Cog, Sun, X } from 'lucide-react'
 import type { RunState, Settings } from '@shared/types'
 import { api, textOf } from './lib/client'
-import { RunsProvider, ShellContext, useRuns, useShell, type Page, type Target } from './lib/hooks'
+import { RunsProvider, ShellContext, useRuns, useShell, useUpdate, type Page, type Target } from './lib/hooks'
 import { LogsProvider } from './lib/logs'
 import { OnTop } from './components/ui'
 import { BuildManager } from './pages/BuildManager'
@@ -21,6 +21,13 @@ const NAV: [Page, string, typeof Server][] = [
 ]
 
 interface Toast { id: number; text: string; kind: 'good' | 'bad' }
+
+/** On its own, so that only this button is drawn again while a new version downloads. */
+function UpdateButton(): ReactNode {
+  const update = useUpdate()
+  const { notify } = useShell()
+  return update?.state === 'READY' && <button type="button" className="update" title="The app closes, installs the new version and starts again" onClick={() => api.updateInstall().catch((error) => notify(textOf(error), 'bad'))}><Download size={17} aria-hidden="true" />Update to {update.next}</button>
+}
 
 export function App(): ReactNode {
   const [place, setPlace] = useState<{ page: Page; target: Target; visit: number }>({ page: 'dashboard', target: {}, visit: 0 })
@@ -55,6 +62,7 @@ export function App(): ReactNode {
               <button key={key} type="button" className={place.page === key ? 'current' : ''} aria-current={place.page === key ? 'page' : undefined} onClick={() => go(key)}><Icon size={17} aria-hidden="true" />{label}</button>
             ))}
             <span className="spacer" />
+            <UpdateButton />
             {settings && (
               <button type="button" onClick={() => saveSettings({ ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' }).catch((error) => notify(textOf(error), 'bad'))}>
                 {settings.theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}{settings.theme === 'dark' ? 'Light theme' : 'Dark theme'}

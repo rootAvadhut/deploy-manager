@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { DeploymentProfile, ProfileInput, Project, RemoteContainer, RemoteStack, RemoteWebApp, Server, StackService } from '@shared/types'
+import type { DeploymentProfile, ProfileInput, Project, ReceivedFile, ReceivedFit, RemoteContainer, RemoteStack, RemoteWebApp, Server, StackService } from '@shared/types'
+import { fitsOf, type FitPlace } from '@shared/fits'
 import { stampedName } from '@shared/names'
 import { api, cloneName, megabytes, when } from '../lib/client'
 import { useAction, useData, useShell, type Target } from '../lib/hooks'
@@ -28,9 +29,9 @@ function suggest(project: Project, modulePath: string, server: Server | undefine
 
 export function Profiles({ target }: { target: Target }): ReactNode {
   const { data, error, reload } = useData(async () => {
-    const [profiles, projects, servers] = await Promise.all([api.profilesList(), api.projectsList(), api.serversList()])
+    const [profiles, projects, servers, received] = await Promise.all([api.profilesList(), api.projectsList(), api.serversList(), target.fileId === undefined ? [] : api.receivedList()])
     if (target.projectId && !opened) { setOpened(true); const project = projects.find((item) => item.id === target.projectId); if (project && servers.length > 0) setEditing(suggest(project, target.modulePath ?? '', servers[0])) }
-    return { profiles, projects, servers }
+    return { profiles, projects, servers, file: received.find((item) => item.id === target.fileId) }
   })
   const [opened, setOpened] = useState(false)
   const [editing, setEditing] = useState<ProfileInput | null>(null)
@@ -41,23 +42,23 @@ export function Profiles({ target }: { target: Target }): ReactNode {
   const { go } = useShell()
   if (!data) return <Waiting error={error} />
   const create = (): void => { const project = data.projects.find((item) => item.status === 'READY')!; setEditing(suggest(project, project.modules.find((item) => item.deployable)?.path ?? '', data.servers[0])) }
-  const missing = data.projects.length === 0 ? 'projects' as const : data.servers.length === 0 ? 'servers' as const : null
+  const missing = data.projects.length === 0 && !data.file ? 'projects' as const : data.servers.length === 0 ? 'servers' as const : null
   return <>
-    <PageHeader title="Deployment Profiles">{!missing && <><Button onClick={create}>Create one by hand</Button><Button look="primary" onClick={() => setReading(true)}>Set up from server</Button></>}</PageHeader>
+    <PageHeader title="Deployment Profiles">{!missing && <>{data.projects.some((item) => item.status === 'READY') && <Button onClick={create}>Create one by hand</Button>}<Button look="primary" onClick={() => setReading(true)}>Set up from server</Button></>}</PageHeader>
     <Problem text={error} />
     {data.profiles.length === 0 && (missing
-      ? <Empty title={missing === 'projects' ? 'Add a project first' : 'Add a server first'} action={<Button look="primary" onClick={() => go(missing)}>{missing === 'projects' ? 'Add projects' : 'Add a server'}</Button>}>A deployment profile connects one service to one server, so it needs both.</Empty>
+      ? <Empty title={missing === 'projects' ? 'Add a project first' : 'Add a server first'} action={<Button look="primary" onClick={() => go(missing)}>{missing === 'projects' ? 'Add projects' : 'Add a server'}</Button>}>A deployment profile connects one service to one server, so it needs both. Did another developer send you the file? Then you need no project: open Received Files and press Deploy.</Empty>
       : <Empty title="No profiles yet" action={<Button look="primary" onClick={() => setReading(true)}>Set up from server</Button>}>A profile remembers where one service goes and how it restarts. The app reads the Docker stacks and Tomcat apps on your server, so you do not type folders and file names.</Empty>)}
     {data.profiles.length > 0 && (
       <table>
         <thead><tr><th>Profile</th><th>Service</th><th>Server</th><th>Restarts</th><th><span className="hidden">Actions</span></th></tr></thead>
         <tbody>{data.profiles.map((profile) => (
           <tr key={profile.id}>
-            <td><strong>{profile.name}</strong></td><td>{profile.modulePath || profile.projectName}<small className="path">{profile.projectPath}</small></td>
+            <td><strong>{profile.name}</strong></td><td>{profile.modulePath || profile.projectName}<small className="path">{profile.projectId === null ? 'Only received files' : profile.projectPath}</small></td>
             <td>{profile.serverName} <EnvironmentTag value={profile.environment} /><small className="path">{profile.remoteDirectory}</small></td>
             <td>{profile.composeService ?? profile.systemdService ?? (profile.deploymentType === 'TOMCAT' ? profile.remoteFileName : 'custom command')}<small>{TYPES[profile.deploymentType]}</small></td>
             <td className="end"><div className="row-actions">
-              <Button look="primary" onClick={() => go('build', { profileId: profile.id })}>Build & Deploy</Button>
+              {profile.projectId === null ? <Button onClick={() => go('received')}>Received Files</Button> : <Button look="primary" onClick={() => go('build', { profileId: profile.id })}>Build & Deploy</Button>}
               <Button look="quiet" busy={busy} onClick={() => void act(async () => setOutput({ title: `Status of ${profile.name}`, text: await api.profilesStatus(profile.id) }))}>Status</Button>
               {profile.deploymentType !== 'CUSTOM' && <Button look="quiet" onClick={() => go('logs', { profileIds: [profile.id] })}>Log</Button>}
               <Button look="quiet" onClick={() => setEditing(profile)}>Edit</Button>
@@ -68,7 +69,7 @@ export function Profiles({ target }: { target: Target }): ReactNode {
       </table>
     )}
     {editing && <ProfileForm initial={editing} projects={data.projects} servers={data.servers} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload() }} />}
-    {reading && !missing && <StackSetup projects={data.projects.filter((item) => item.status === 'READY')} servers={data.servers} profiles={data.profiles} onClose={() => setReading(false)} onSaved={() => { if (target.fileId !== undefined) return go('received', { fileId: target.fileId }); setReading(false); void reload() }} />}
+    {reading && !missing && <StackSetup file={data.file} projects={data.projects.filter((item) => item.status === 'READY')} servers={data.servers} profiles={data.profiles} onClose={() => setReading(false)} onSaved={() => { if (target.fileId !== undefined) return go('received', { fileId: target.fileId }); setReading(false); void reload() }} />}
     {output && <Dialog wide title={output.title} onClose={() => setOutput(null)}><pre className="output">{output.text || 'The server returned nothing.'}</pre></Dialog>}
     {removing && (
       <Dialog title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)} actions={<><Button onClick={() => setRemoving(null)}>Keep it</Button>
@@ -92,9 +93,8 @@ function ProfileForm({ initial, projects, servers, onClose, onSaved }: { initial
   const project = projects.find((item) => item.id === form.projectId)
   const server = servers.find((item) => item.id === form.serverId)
   const resuggest = (nextProject: Project | undefined, modulePath: string, nextServer: Server | undefined): void => {
-    if (!nextProject) return
-    if (form.id) setForm((current) => ({ ...current, projectId: nextProject.id, modulePath, serverId: nextServer?.id ?? 0, environment: nextServer?.environment ?? current.environment }))
-    else setForm(suggest(nextProject, modulePath, nextServer))
+    if (form.id) setForm((current) => ({ ...current, projectId: nextProject?.id ?? null, modulePath, serverId: nextServer?.id ?? 0, environment: nextServer?.environment ?? current.environment }))
+    else if (nextProject) setForm(suggest(nextProject, modulePath, nextServer))
   }
   const fill = (container: RemoteContainer): void => {
     const folder = container.workingDir?.replace(/(.)\/$/, '$1') ?? null
@@ -122,8 +122,9 @@ function ProfileForm({ initial, projects, servers, onClose, onSaved }: { initial
   return (
     <Dialog wide title={form.id ? `Edit ${initial.name}` : 'Create deployment profile'} onClose={onClose} actions={<><Button onClick={onClose}>Cancel</Button><Button look="primary" busy={busy} onClick={() => void save()}>Save profile</Button></>}>
       <fieldset><legend>What goes where</legend><div className="form">
-        <Field label="Clone"><select value={form.projectId} onChange={(event) => { const next = projects.find((item) => item.id === Number(event.target.value)); resuggest(next, next?.modules.find((item) => item.deployable)?.path ?? '', server) }}>{projects.map((item) => <option key={item.id} value={item.id}>{cloneName(item, projects)}</option>)}</select></Field>
-        <Field label="Service"><select value={form.modulePath} onChange={(event) => resuggest(project, event.target.value, server)}>{project?.modules.filter((item) => item.deployable).map((item) => <option key={item.path} value={item.path}>{item.path || project.name}</option>)}</select></Field>
+        <Field label="Clone"><select value={form.projectId ?? ''} onChange={(event) => { const next = projects.find((item) => item.id === Number(event.target.value)); resuggest(next, next ? next.modules.find((item) => item.deployable)?.path ?? '' : initial.modulePath, server) }}>{initial.projectId === null && <option value="">None, only received files</option>}{projects.map((item) => <option key={item.id} value={item.id}>{cloneName(item, projects)}</option>)}</select></Field>
+        {form.projectId === null ? <Field label="Service" help="As the received file calls itself. A file of another service is refused."><input value={form.modulePath} onChange={(event) => set('modulePath', event.target.value)} /></Field>
+        : <Field label="Service"><select value={form.modulePath} onChange={(event) => resuggest(project, event.target.value, server)}>{project?.modules.filter((item) => item.deployable).map((item) => <option key={item.path} value={item.path}>{item.path || project.name}</option>)}</select></Field>}
         <Field label="Server"><select value={form.serverId} onChange={(event) => resuggest(project, form.modulePath, servers.find((item) => item.id === Number(event.target.value)))}>{servers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
         <Field label="Environment" help="Production always asks you to type the profile name."><select value={form.environment} onChange={(event) => set('environment', event.target.value as ProfileInput['environment'])}>{environmentOptions}</select></Field>
         <Field label="Profile name" wide><input value={form.name} onChange={(event) => set('name', event.target.value)} /></Field>
@@ -184,7 +185,7 @@ function stacksOf(containers: RemoteContainer[]): RemoteStack[] {
 }
 
 /** Reads what runs on the server and creates the profiles for it, so nobody types folders and file names. */
-function StackSetup({ projects, servers, profiles, onClose, onSaved }: { projects: Project[]; servers: Server[]; profiles: DeploymentProfile[]; onClose(): void; onSaved(): void }): ReactNode {
+function StackSetup({ file, projects, servers, profiles, onClose, onSaved }: { /** The received file that needs a place to go. It needs no clone. */ file: ReceivedFile | undefined; projects: Project[]; servers: Server[]; profiles: DeploymentProfile[]; onClose(): void; onSaved(): void }): ReactNode {
   const [serverId, setServerId] = useState(servers.find((item) => item.hostFingerprint)?.id ?? servers[0]!.id)
   const [projectId, setProjectId] = useState<number | null>(null)
   /** "docker:<stack>" or "tomcat:<path of the WAR>" */
@@ -197,6 +198,12 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
   const { notify } = useShell()
   const server = servers.find((item) => item.id === serverId)!
   const project = projects.find((item) => item.id === projectId)
+  const fileOnly = projectId === null ? file : undefined
+  const service = file?.received.artifactId ?? ''
+  /** The same rules as for real profiles, so nobody sets up a place that then refuses the file. */
+  const fitsAt = (places: { name: string | null; client: string | null }[]): ReceivedFit[] => fileOnly ? fitsOf(fileOnly, [...places.map(({ name, client }): FitPlace => ({
+    id: 0, name: '', serverName: '', environment: server.environment, projectId: null, projectPath: '', modulePath: service, remoteFileName: name ?? '', expectedSpringProfile: client
+  })), ...profiles], projects) : []
   const containers = useData(async () => (server.hostFingerprint ? { serverId, stacks: stacksOf(await api.serversContainers(serverId)) } : null), [serverId])
   const stacks = containers.data?.serverId === serverId ? containers.data.stacks : []
   const stack = stacks.find((item) => `docker:${item.composeProject}` === source)
@@ -205,24 +212,42 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
   const pathOf = (item: RemoteWebApp): string => `${item.directory}/${item.fileName}`
   const app = apps.find((item) => `tomcat:${pathOf(item)}` === source)
   const war = project?.modules.find((item) => item.deployable && item.packaging === 'war')
-  const known = app && project && profiles.find((item) => item.serverId === serverId && item.projectId === project.id && item.deploymentType === 'TOMCAT' && `${item.remoteDirectory}/${item.remoteFileName}` === pathOf(app))
-  const appReady = !!app?.url && !!war && !known && upload.trim() !== '' && name.trim() !== ''
+  const known = app && (project || fileOnly) && profiles.find((item) => item.serverId === serverId && item.projectId === projectId && item.deploymentType === 'TOMCAT' && `${item.remoteDirectory}/${item.remoteFileName}` === pathOf(app))
+  const refused = !app ? null
+    : fileOnly ? fitsAt(apps.map((item) => ({ name: item.fileName, client: item.springProfile })))[apps.indexOf(app)]!.problem
+      : project && !war ? `${project.name} does not build a WAR, so it cannot replace ${app.fileName}.` : null
+  const usable = !!app && !refused && !known && !!(fileOnly || war)
+  const appReady = usable && !!app.url && upload.trim() !== '' && name.trim() !== ''
   const pick = (value: string): void => {
     setSource(value)
     const next = apps.find((item) => `tomcat:${pathOf(item)}` === value)
     if (next) { setUpload(next.uploadDirectory ?? ''); setBuildName(next.buildName ?? ''); setName(next.fileName.replace(/\.war$/i, '')) }
   }
-  const wanted = stack && project ? `${serverId}/${stack.composeProject}/${project.id}` : null
-  const services = useData(async () => (stack && project ? { key: wanted, rows: await api.serversStack(serverId, project.id, stack) } : null), [wanted])
+  // With a client in the file there is often only one app it can be for.
+  useEffect(() => {
+    const own = apps.filter((item) => file?.artifactBakedProfile && item.springProfile === file.artifactBakedProfile)
+    if (own.length === 1 && source === '') pick(`tomcat:${pathOf(own[0]!)}`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tomcat.data])
+  const wanted = stack && (project || fileOnly) ? `${serverId}/${stack.composeProject}/${projectId}` : null
+  const services = useData(async () => (stack && wanted ? { key: wanted, rows: await api.serversStack(serverId, projectId, stack) } : null), [wanted])
   const rows = services.data?.key === wanted ? services.data?.rows ?? null : null
   const exists = (row: StackService): boolean => profiles.some((item) => item.serverId === serverId && item.projectId === projectId && item.composeProject === stack?.composeProject && item.composeService === row.service)
-  useEffect(() => { setChosen(rows?.filter((row) => row.modulePath !== null && !row.problem && !exists(row)).map((row) => row.service) ?? [])
+  const rowFits = fitsAt((rows ?? []).map((row) => ({ name: row.remoteFileName, client: null })))
+  const fitOf = (row: StackService): ReceivedFit => rowFits[rows!.indexOf(row)]!
+  const possible = (row: StackService): boolean => (fileOnly ? row.remoteFileName !== null && !fitOf(row).problem : row.modulePath !== null)
+  useEffect(() => {
+    const ready = rows?.filter((row) => possible(row) && !row.problem && !exists(row)) ?? []
+    // One file replaces one service.
+    const sure = ready.filter((row) => fileOnly && !fitOf(row).warning)
+    const own = ready.find((row) => row.service === service) ?? (sure.length === 1 ? sure[0] : undefined)
+    setChosen((fileOnly ? (own ? [own] : []) : ready).map((row) => row.service))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows])
 
   const saveApp = (): Promise<boolean> => act(async () => {
     await api.profilesSave({
-      name: name.trim(), projectId: project!.id, modulePath: war!.path, serverId, environment: server.environment, deploymentType: 'TOMCAT',
+      name: name.trim(), projectId, modulePath: fileOnly ? service : war!.path, serverId, environment: server.environment, deploymentType: 'TOMCAT',
       remoteDirectory: app!.directory, remoteFileName: app!.fileName, uploadDirectory: upload.trim(), buildName: buildName.trim() || null, healthType: 'TOMCAT', healthUrl: app!.url, healthPort: null, healthTimeoutSeconds: 600,
       autoRollback: true, expectedSpringProfile: app!.springProfile, mavenProfiles: [], composeProject: null, composeDirectory: null, composeService: null, composeFiles: [], composeEnvFiles: [],
       rebuildImage: true, systemdService: null, restartCommand: null, statusCommand: null
@@ -235,7 +260,7 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
     for (const row of rows!.filter((item) => chosen.includes(item.service))) {
       const name = `${stack!.composeProject} ${row.service}`
       await api.profilesSave({
-        ...stack!, uploadDirectory: null, buildName: null, name: names.has(name) ? `${name} (${project!.name})` : name, projectId: project!.id, modulePath: row.modulePath!, serverId, environment: server.environment, deploymentType: 'DOCKER_COMPOSE',
+        ...stack!, uploadDirectory: null, buildName: null, name: names.has(name) ? `${name} (${project?.name ?? 'received files'})` : name, projectId, modulePath: fileOnly ? service : row.modulePath!, serverId, environment: server.environment, deploymentType: 'DOCKER_COMPOSE',
         remoteDirectory: row.remoteDirectory!, remoteFileName: row.remoteFileName!, composeService: row.service, rebuildImage: true, systemdService: null, restartCommand: null, statusCommand: null,
         healthType: row.hasHealthCheck ? 'DOCKER' : row.port ? 'TCP' : 'RUNNING', healthUrl: null, healthPort: row.hasHealthCheck ? null : row.port, healthTimeoutSeconds: 600,
         autoRollback: true, expectedSpringProfile: null, mavenProfiles: row.mavenProfiles
@@ -248,7 +273,7 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
     <Dialog wide title="Set up from server" onClose={onClose} actions={<><Button onClick={onClose}>Cancel</Button>
       {app ? <Button look="primary" busy={busy} disabled={!appReady} onClick={() => void saveApp()}>Create profile</Button>
       : <Button look="primary" busy={busy} disabled={chosen.length === 0} onClick={() => void save()}>{chosen.length === 0 ? 'Create profiles' : `Create ${chosen.length} ${chosen.length === 1 ? 'profile' : 'profiles'}`}</Button>}</>}>
-      <p>This only reads the server. Choose what runs there and the clone that builds it.</p>
+      <p>{file ? <>Choose what <span className="path">{file.artifactName}</span> replaces. This only reads the server. You do not need the project of the other developer on this PC.</> : 'This only reads the server. Choose what runs there and the clone that builds it.'}</p>
       <div className="form thirds">
         <Field label="Server"><select value={serverId} onChange={(event) => { setServerId(Number(event.target.value)); setSource('') }}>{servers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
         <Field label="What runs there"><select value={source} disabled={stacks.length + apps.length === 0} onChange={(event) => pick(event.target.value)}>
@@ -256,17 +281,17 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
           {apps.length > 0 && <optgroup label="Tomcat apps">{apps.map((item) => <option key={pathOf(item)} value={`tomcat:${pathOf(item)}`}>{item.fileName}{item.springProfile ? `, client ${item.springProfile}` : ''}</option>)}</optgroup>}
           {stacks.length > 0 && <optgroup label="Docker stacks">{stacks.map((item) => <option key={item.composeProject} value={`docker:${item.composeProject}`}>{item.composeProject}, {item.composeDirectory}</option>)}</optgroup>}</select></Field>
         <Field label="Built from clone"><select value={projectId ?? ''} onChange={(event) => setProjectId(event.target.value ? Number(event.target.value) : null)}>
-          <option value="">Choose a clone</option>{projects.map((item) => <option key={item.id} value={item.id}>{cloneName(item, projects)}{item.git?.branch ? ` (${item.git.branch})` : ''}</option>)}</select></Field>
+          <option value="">{file ? 'No clone, only received files' : 'Choose a clone'}</option>{projects.map((item) => <option key={item.id} value={item.id}>{cloneName(item, projects)}{item.git?.branch ? ` (${item.git.branch})` : ''}</option>)}</select></Field>
       </div>
       {!server.hostFingerprint && <Problem text="Test the connection to this server first, on the Servers screen." />}
       <Problem text={containers.error ?? tomcat.error ?? services.error} />
-      {app && project && !war && <Problem text={`${project.name} does not build a WAR, so it cannot replace ${app.fileName}.`} />}
+      <Problem text={refused} />
       {app && !app.url && <Problem text="Tomcat has no plain HTTP port. Use Create one by hand and type the health address." />}
       {known && <p className="muted">This app is already set up as {known.name}.</p>}
-      {app && war && !known && <>
+      {usable && <>
         <dl className="facts">
           <dt>Replaces</dt><dd className="path">{pathOf(app)}</dd>
-          <dt>With</dt><dd className="path">{fileOf(war.expectedArtifact) || 'the WAR of this clone'}, renamed to {app.fileName}</dd>
+          <dt>With</dt><dd className="path">{fileOnly?.artifactName ?? (fileOf(war?.expectedArtifact) || 'the WAR of this clone')}, renamed to {app.fileName}</dd>
           <dt>Client</dt><dd>{app.springProfile ? `${app.springProfile}. A file for any other client is refused.` : 'The live WAR does not say which client it is for.'}</dd>
           <dt>Works when</dt><dd className="path">{app.url} answers</dd>
         </dl>
@@ -276,7 +301,8 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
           <Field label="Name for new WARs" wide help={buildName.trim() ? `Every new WAR also stays in the upload folder, for example ${stampedName(buildName.trim(), new Date())}` : 'Date and 24-hour time are added. Empty keeps no named copy.'}><input value={buildName} onChange={(event) => setBuildName(event.target.value)} /></Field>
         </div>
       </>}
-      {wanted && !rows && !services.error && <p className="muted" role="status">Comparing the server with your clone…</p>}
+      {wanted && !rows && !services.error && <p className="muted" role="status">{fileOnly ? 'Reading the services…' : 'Comparing the server with your clone…'}</p>}
+      {rows && fileOnly && !rows.some(possible) && <Problem text="This file does not fit any service in this stack." />}
       {rows && project && rows.every((row) => row.modulePath === null) && <Problem text={`${project.name} does not build this stack. ${rows[0]?.problem ?? ''}`} />}
       {rows && (
         <table>
@@ -285,11 +311,11 @@ function StackSetup({ projects, servers, profiles, onClose, onSaved }: { project
             const done = exists(row)
             return (
               <tr key={row.service}>
-                <td><input type="checkbox" aria-label={`Create a profile for ${row.service}`} disabled={row.modulePath === null || done} checked={chosen.includes(row.service)}
-                  onChange={(event) => setChosen((current) => (event.target.checked ? [...current, row.service] : current.filter((item) => item !== row.service)))} /></td>
+                <td><input type={fileOnly ? 'radio' : 'checkbox'} aria-label={`Create a profile for ${row.service}`} disabled={!possible(row) || done} checked={chosen.includes(row.service)}
+                  onChange={(event) => setChosen((current) => (fileOnly ? [row.service] : event.target.checked ? [...current, row.service] : current.filter((item) => item !== row.service)))} /></td>
                 <td><strong>{row.service}</strong>{done && <small>already set up</small>}</td>
                 <td className="path">{row.remoteDirectory ? `${row.remoteDirectory}/${row.remoteFileName}` : ''}</td>
-                <td>{row.modulePath !== null && (row.modulePath || project?.name)}{row.mavenProfiles.length > 0 && <small>Maven profile {row.mavenProfiles.join(', ')}</small>}{row.problem && <small className="warn">{row.problem}</small>}</td>
+                <td>{fileOnly ? 'Another developer' : row.modulePath !== null && (row.modulePath || project?.name)}{row.mavenProfiles.length > 0 && <small>Maven profile {row.mavenProfiles.join(', ')}</small>}{(row.problem ?? (fileOnly && fitOf(row).problem)) && <small className="warn">{row.problem ?? fitOf(row).problem}</small>}</td>
                 <td>{row.status ?? 'not running'}</td>
               </tr>
             )

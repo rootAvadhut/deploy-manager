@@ -1,10 +1,11 @@
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DeploymentProfile, ProfileInput, ServerInput } from '@shared/types'
 import { placeOf } from '../src/main/core/deploy'
 import { lockOf } from '../src/main/core/lock'
 import { RunManager } from '../src/main/core/runs'
-import { openDatabase } from '../src/main/db/database'
+import { MIGRATIONS, openDatabase } from '../src/main/db/database'
 import { Store } from '../src/main/db/store'
 import { composeProfile, tempDir } from './helpers'
 
@@ -68,6 +69,77 @@ describe('Rollback rules', () => {
     const id = store.startDeployment({ kind: 'DEPLOY', build: null, rollbackOf: null, profile, artifactName: 'a.jar', artifactSha256: 'x' })
     store.markInterrupted()
     expect(store.deployment(id).status).toBe('INTERRUPTED')
+  })
+})
+
+describe('Where a received file runs', () => {
+  const deploy = (artifactSha256: string, on = profile, status: 'SUCCESS' | 'FAILED' = 'SUCCESS', changed = status === 'SUCCESS'): void => {
+    const id = store.startDeployment({ kind: 'DEPLOY', build: null, rollbackOf: null, profile: on, artifactName: 'a.jar', artifactSha256 })
+    if (changed) store.saveRestorePoint(id, { backupPath: '/b', previousSha256: 'y', imageName: null, rollbackImage: null, place: placeOf(on, store.server(on.serverId)) })
+    store.finishDeployment(id, status, 1, null, [])
+  }
+  const live = (sha: string): boolean[] => (store.placesOf().get(sha) ?? []).map((place) => place.live)
+  it('knows the newest file, and the ones that were replaced', () => {
+    deploy('old'); deploy('new')
+    expect([live('old'), live('new'), live('never')]).toEqual([[false], [true], []])
+    deploy('old')
+    expect([live('old'), live('new')], 'the older file was deployed again').toEqual([[true], [false]])
+  })
+  it('counts a failure only when it may have left something behind', () => {
+    deploy('good'); deploy('bad', profile, 'FAILED')
+    expect([live('good'), live('bad')]).toEqual([[true], []])
+    deploy('worse', profile, 'FAILED', true)
+    expect(live('good'), 'nobody knows what runs now').toEqual([false])
+  })
+  it('knows what a roll back brought back', () => {
+    deploy('good'); deploy('bad')
+    const of = store.deployments()[0]!
+    store.finishDeployment(store.startDeployment({ kind: 'ROLLBACK', build: null, rollbackOf: of, profile, artifactName: 'a.jar', artifactSha256: 'good' }), 'SUCCESS', 1, null, [])
+    store.clearRestorePoint(of.id)
+    expect([live('good'), live('bad')]).toEqual([[true], [false]])
+  })
+  it('does not follow a profile that is pointed elsewhere', () => {
+    deploy('one')
+    const moved = store.saveProfile({ ...inputOf(profile), remoteDirectory: '/root/elsewhere' })
+    expect(store.placesOf().get('one')).toEqual([expect.objectContaining({ live: true, profileIds: [] })])
+    deploy('two', moved)
+    expect(live('one'), 'the old place still has its file').toEqual([true])
+  })
+  it('sees one place behind two profiles', () => {
+    const { id: _id, ...input } = inputOf(profile)
+    const bare = store.saveProfile({ ...input, name: 'lead without clone', projectId: null })
+    deploy('one'); deploy('two', bare)
+    expect([live('one'), store.placesOf().get('two')]).toEqual([[false], [expect.objectContaining({ live: true, profileIds: [profile.id, bare.id] })]])
+    store.removeProfile(bare.id)
+    expect(store.placesOf().get('two')).toEqual([expect.objectContaining({ live: true, profileIds: [profile.id] })])
+  })
+})
+
+describe('Profiles without a clone', () => {
+  it('are named after their service and stay when projects are removed', () => {
+    const { id: _id, ...input } = inputOf(profile)
+    const bare = store.saveProfile({ ...input, name: 'lead without clone', projectId: null })
+    expect(bare).toMatchObject({ projectId: null, projectName: 'lead-service', projectPath: '' })
+    store.removeProject(profile.projectId!)
+    expect(store.profiles().map((item) => item.name)).toEqual(['lead without clone'])
+  })
+  it('come with an update that keeps old profiles and the history that belongs to them', () => {
+    const file = join(tempDir(), 'old.db')
+    const old = new Database(file)
+    for (const step of MIGRATIONS.slice(0, 2)) old.exec(step)
+    old.pragma('user_version = 2')
+    old.exec(`INSERT INTO projects VALUES (1, 'acme', 'D:/acme', 'MAVEN', '[]', '[]', '[]', 0, 'x');
+      INSERT INTO servers (id, name, host, port, username, auth_method, environment) VALUES (1, 'DEV', 'h', 22, 'root', 'AGENT', 'DEVELOPMENT');
+      INSERT INTO deployment_profiles VALUES (7, 'lead', 1, 1, 'lead-service', 'DEVELOPMENT', 'CUSTOM', '{}');
+      INSERT INTO deployments (id, kind, profile_id, project_name, project_path, module_path, profile_name, server_name, environment, artifact_name, artifact_sha256, status, started_at, restore)
+        VALUES (3, 'DEPLOY', 7, 'acme', '', '', 'lead', 'DEV', 'DEVELOPMENT', 'a.jar', 'x', 'SUCCESS', 'x', '{"place":"h:22 /a.jar"}')`)
+    old.close()
+    const updated = new Store(openDatabase(file))
+    expect([updated.profiles().map((item) => [item.id, item.projectId]), updated.deployment(3).profileId]).toEqual([[[7, 1]], 7])
+    expect(updated.db.prepare('SELECT place FROM deployments').pluck().all()).toEqual(['h:22 /a.jar'])
+    expect(updated.db.pragma('foreign_key_check')).toEqual([])
+    updated.removeProject(1)
+    expect([updated.profiles(), updated.deployment(3).profileId], 'the links still work').toEqual([[], null])
   })
 })
 

@@ -130,7 +130,9 @@ export interface StackService {
 export interface ProfileInput {
   id?: number
   name: string
-  projectId: number
+  /** Null when no clone is on this PC. Then only files from other developers can be deployed with it. */
+  projectId: number | null
+  /** The module of the clone. Without a clone it is the service name that the received file gave. */
   modulePath: string
   serverId: number
   environment: Environment
@@ -246,7 +248,10 @@ export interface ReceivedFit {
   warning: string | null
 }
 
-export interface ReceivedFile extends BuildRecord { received: Received; fits: ReceivedFit[] }
+/** A place this app put a file, and whether that file is still the newest one there. */
+export interface FilePlace { place: string; /** Every profile that leads to this place now. None after it was removed or changed. */ profileIds: number[]; serverName: string; at: string; live: boolean }
+
+export interface ReceivedFile extends BuildRecord { received: Received; fits: ReceivedFit[]; places: FilePlace[] }
 
 export type ReceivedSource = { link: string } | { path: string }
 
@@ -408,7 +413,8 @@ export interface Api {
   serversCreateKey(id: number): Promise<Server>
   serversContainers(id: number): Promise<RemoteContainer[]>
   serversWebApps(id: number): Promise<RemoteWebApp[]>
-  serversStack(id: number, projectId: number, stack: RemoteStack): Promise<StackService[]>
+  /** Without a clone (null) nothing is matched, only the files on the server are read. */
+  serversStack(id: number, projectId: number | null, stack: RemoteStack): Promise<StackService[]>
   profilesList(): Promise<DeploymentProfile[]>
   profilesSave(input: ProfileInput): Promise<DeploymentProfile>
   profilesRemove(id: number): Promise<void>
@@ -434,6 +440,10 @@ export interface Api {
   /** Checks the server and compares the file with the live one. Read-only. */
   buildsCompare(buildId: number, profileId: number): Promise<LiveComparison>
   buildsList(): Promise<BuildRecord[]>
+  updateGet(): Promise<UpdateState>
+  updateCheck(): Promise<void>
+  /** Closes the app, installs the downloaded version and starts it. Refused while something runs. */
+  updateInstall(): Promise<void>
   buildsLog(id: number): Promise<string>
   deploymentsList(): Promise<DeploymentRecord[]>
   deploymentsLog(id: number): Promise<string>
@@ -448,7 +458,8 @@ export const API_METHODS = [
   'serversList', 'serversSave', 'serversRemove', 'serversDefaultKey', 'serversTest', 'serversTrust', 'serversCreateKey', 'serversContainers', 'serversWebApps', 'serversStack',
   'profilesList', 'profilesSave', 'profilesRemove', 'profilesPreview', 'profilesStatus', 'profilesHolders', 'logsSet',
   'runsStart', 'runsDeployBuild', 'runsRollback', 'runsChooseArtifact', 'runsCancel', 'runsList', 'runsLog',
-  'receivedStart', 'receivedPick', 'receivedList', 'buildsCompare', 'buildsList', 'buildsLog', 'deploymentsList', 'deploymentsLog', 'deploymentsOldLog'
+  'receivedStart', 'receivedPick', 'receivedList', 'buildsCompare', 'buildsList', 'buildsLog', 'deploymentsList', 'deploymentsLog', 'deploymentsOldLog',
+  'updateGet', 'updateCheck', 'updateInstall'
 ] as const satisfies readonly (keyof Api)[]
 
 export const MAX_OPEN_LOGS = 6
@@ -480,7 +491,11 @@ export interface LogState {
 /** `logs` always holds every open log, `lines` only what is new, by profile. */
 export interface LogUpdate { logs: LogState[]; lines: Record<number, ServiceLine[]> }
 
+/** OFF: this copy was not installed, so it cannot update itself. */
+export interface UpdateState { version: string; state: 'OFF' | 'CURRENT' | 'CHECKING' | 'DOWNLOADING' | 'READY' | 'FAILED'; next: string | null; percent: number; problem: string | null; checkedAt: string | null }
+
 export interface EventMap {
+  'app:update': UpdateState
   'logs:update': LogUpdate
   'run:state': RunState
   'run:log': LogLine[]

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type {
-  BuildRecord, DashboardData, DeploymentProfile, DeploymentRecord, DiscoveredProject, ProfileInput, Received, RunStatus, RunStep,
+  BuildRecord, DashboardData, DeploymentProfile, DeploymentRecord, DiscoveredProject, FilePlace, ProfileInput, Received, RunStatus, RunStep,
   Server, ServerInput, Settings
 } from '@shared/types'
+import { placeOf } from '../core/deploy'
 import { UserError } from '../core/errors'
 import type { Db } from './database'
 
@@ -124,8 +125,8 @@ export class Store {
   }
 
   // Deployment profiles
-  private profileQuery = `SELECT p.*, pr.name AS project_name, pr.path AS project_path, s.name AS server_name
-    FROM deployment_profiles p JOIN projects pr ON pr.id = p.project_id JOIN servers s ON s.id = p.server_id`
+  private profileQuery = `SELECT p.*, COALESCE(pr.name, NULLIF(p.module_path, ''), p.name) AS project_name, COALESCE(pr.path, '') AS project_path, s.name AS server_name
+    FROM deployment_profiles p LEFT JOIN projects pr ON pr.id = p.project_id JOIN servers s ON s.id = p.server_id`
   private toProfile = (row: Row): DeploymentProfile => ({
     mavenProfiles: [], uploadDirectory: null, buildName: null, ...(JSON.parse(row['config']) as Omit<ProfileInput, 'mavenProfiles' | 'uploadDirectory' | 'buildName'>), id: row['id'], name: row['name'], projectId: row['project_id'], serverId: row['server_id'],
     modulePath: row['module_path'], environment: row['environment'], deploymentType: row['deployment_type'],
@@ -205,14 +206,15 @@ export class Store {
   startDeployment(input: { kind: 'DEPLOY' | 'ROLLBACK'; build: BuildRecord | null; rollbackOf: DeploymentRecord | null; profile: DeploymentProfile; artifactName: string; artifactSha256: string }): number {
     const source = input.build ?? input.rollbackOf
     return Number(this.db.prepare(`INSERT INTO deployments (kind, build_id, profile_id, rollback_of, project_name, project_path, module_path, profile_name, server_name, environment,
-        branch, commit_hash, dirty_files, artifact_name, artifact_version, artifact_sha256, status, started_at)
+        branch, commit_hash, dirty_files, artifact_name, artifact_version, artifact_sha256, status, started_at, place)
       VALUES (@kind, @buildId, @profileId, @rollbackOf, @projectName, @projectPath, @modulePath, @profileName, @serverName, @environment,
-        @branch, @commit, @dirtyFiles, @artifactName, @artifactVersion, @artifactSha256, 'RUNNING', @startedAt)`).run({
+        @branch, @commit, @dirtyFiles, @artifactName, @artifactVersion, @artifactSha256, 'RUNNING', @startedAt, @place)`).run({
       kind: input.kind, buildId: input.build?.id ?? null, profileId: input.profile.id, rollbackOf: input.rollbackOf?.id ?? null,
       projectName: input.profile.projectName, projectPath: input.profile.projectPath, modulePath: input.profile.modulePath, profileName: input.profile.name,
       serverName: input.profile.serverName, environment: input.profile.environment, branch: input.kind === 'ROLLBACK' ? null : source?.branch ?? null,
       commit: input.kind === 'ROLLBACK' ? null : source?.commit ?? null, dirtyFiles: input.kind === 'ROLLBACK' ? 0 : source?.dirtyFiles ?? 0,
-      artifactName: input.artifactName, artifactVersion: input.build?.artifactVersion ?? null, artifactSha256: input.artifactSha256, startedAt: now()
+      artifactName: input.artifactName, artifactVersion: input.build?.artifactVersion ?? null, artifactSha256: input.artifactSha256, startedAt: now(),
+      place: placeOf(input.profile, this.server(input.profile.serverId))
     }).lastInsertRowid)
   }
   saveRestorePoint(id: number, restore: RestorePoint): void { this.db.prepare('UPDATE deployments SET restore = ? WHERE id = ?').run(JSON.stringify(restore), id) }
@@ -231,6 +233,27 @@ export class Store {
     return this.toDeployment(row)
   }
   deployments(limit = 300): DeploymentRecord[] { return (this.db.prepare(`${this.deploymentQuery} ORDER BY d.id DESC LIMIT ?`).all(limit) as Row[]).map(this.toDeployment) }
+
+  /**
+   * Where each file runs now and where it ran before, by its SHA-256. Only deployments of this app are known here.
+   * After a deployment that ended badly nobody can say from here which file runs, so then none is called live.
+   */
+  placesOf(): Map<string, FilePlace[]> {
+    const places = new Map<string, FilePlace[]>()
+    const servers = new Map(this.servers().map((server) => [server.id, server]))
+    const profiles = this.profiles().map((profile) => ({ id: profile.id, place: placeOf(profile, servers.get(profile.serverId)!) }))
+    const decided = new Set<string>()
+    // Without a restore point a failed deployment changed nothing, or it was put back.
+    const rows = this.db.prepare(`SELECT status, artifact_sha256, server_name, started_at, place FROM deployments
+      WHERE place IS NOT NULL AND (status = 'SUCCESS' OR kind = 'ROLLBACK' OR restore IS NOT NULL) ORDER BY id DESC`).all() as Row[]
+    for (const { status, artifact_sha256: sha, server_name: serverName, started_at: at, place } of rows) {
+      const live = status === 'SUCCESS' && !decided.has(place)
+      decided.add(place)
+      const known = places.get(sha) ?? []
+      if (status === 'SUCCESS' && !known.some((item) => item.place === place)) places.set(sha, [...known, { place, profileIds: profiles.filter((item) => item.place === place).map((item) => item.id), serverName, at, live }])
+    }
+    return places
+  }
 
   /** Runs that were active when the app closed cannot be trusted, so they are never shown as finished. */
   markInterrupted(): void {

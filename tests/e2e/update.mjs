@@ -1,13 +1,14 @@
 // Installs an old version, fills it with data, installs the new version over it, and uses the new one like a person does.
-// usage: node update.mjs <old installer> <new installer> <new version>   only on a throwaway Windows machine of GitHub
+// usage: node update.mjs <old installer> <new installer> <new version> <folder with version 99.0.0>   only on a throwaway Windows machine of GitHub
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { createReadStream, existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { dirname, join, resolve } from 'node:path'
 import { openWindow } from './window.ts'
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted') throw new Error('This installs the app and changes a user, so it only runs on a throwaway GitHub machine.')
-const [oldSetup, newSetup, newVersion] = process.argv.slice(2)
+const [oldSetup, newSetup, newVersion, nextFolder] = process.argv.slice(2)
 const password = process.env.E2E_PASSWORD
 const keys = join(process.env.APPDATA, 'Deploy Manager', 'keys')
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
@@ -122,6 +123,35 @@ try {
     assert.equal(existsSync(added.privateKeyPath), false)
     assert.equal(readdirSync(keys).length, 1)
     assert.deepEqual(app.problems, [])
+    await app.close()
+  })
+
+  await check('finds a newer version by itself, and installs it with the Update button', async () => {
+    const kept = readdirSync(nextFolder)
+    const releases = createServer((request, response) => {
+      const name = new URL(request.url, 'http://x').pathname.slice(1)
+      if (!kept.includes(name) || name.endsWith('.blockmap')) return response.writeHead(404).end()
+      createReadStream(join(nextFolder, name)).pipe(response)
+    }).listen(8899, '127.0.0.1')
+    // Only the address differs from the one of GitHub.
+    const program = installed()[0].DisplayIcon.replace(/,\d+$/, '').replace(/"/g, '')
+    writeFileSync(join(dirname(program), 'resources', 'app-update.yml'), 'provider: generic\nurl: http://127.0.0.1:8899\nupdaterCacheDirName: deploy-manager-updater\n')
+    app = await open()
+    const { version } = await app.api('updateGet')
+    assert.equal(version, newVersion)
+    const data = await facts(app)
+    await app.until('Update to 99.0.0', 120)
+    await app.click('Update to 99.0.0')
+    for (let turn = 0; installed()[0]?.DisplayVersion !== '99.0.0'; turn++) { assert(turn < 120, 'the new version was not installed'); await sleep(1000) }
+    for (let turn = 0; processes() === 0; turn++) { assert(turn < 60, 'the app did not start again'); await sleep(1000) }
+    releases.close()
+    await sleep(3000)
+    // It was started by the installer, so this script is not connected to it.
+    powershell(`Stop-Process -Name 'Deploy Manager' -Force`)
+    while (processes() > 0) await sleep(500)
+    app = await open()
+    assert.equal((await app.api('updateGet')).version, '99.0.0')
+    assert.deepEqual(await facts(app), data)
     await app.close()
   })
 } catch (error) {

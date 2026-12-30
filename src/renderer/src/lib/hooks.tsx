@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { Holder, LogLine, RunState } from '@shared/types'
+import type { Holder, LogLine, RunState, UpdateState } from '@shared/types'
 import { api, on, textOf } from './client'
 
 /** Loads data, and keeps showing the last result while it reloads. */
@@ -100,6 +100,17 @@ export function useOthers(profileIds: number[]): Others {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, turn])
   return { ...others, lookAgain: () => setTurn((n) => n + 1) }
+}
+
+/** The version of this app, and a newer one when there is one. */
+export function useUpdate(): UpdateState | null {
+  const [state, setState] = useState<UpdateState | null>(null)
+  useEffect(() => {
+    const stop = on('app:update', setState)
+    void api.updateGet().then((first) => setState((current) => current ?? first))
+    return stop
+  }, [])
+  return state
 }
 
 export type Page = 'dashboard' | 'projects' | 'build' | 'received' | 'servers' | 'profiles' | 'logs' | 'history' | 'settings'

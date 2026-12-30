@@ -41,7 +41,7 @@ export function BuildManager({ target }: { target: Target }): ReactNode {
 
   const project = data?.projects.find((item) => item.id === projectId) ?? null
   const modules = project?.modules.filter((module) => module.deployable) ?? []
-  const destinations = destinationsOf(data?.profiles.filter((item) => item.projectId === projectId) ?? [])
+  const destinations = destinationsOf(data?.profiles.filter((item) => projectId !== null && item.projectId === projectId) ?? [])
   const destination = destinations.find((item) => item.key === destinationKey) ?? null
   // In the order of the project, so the list on screen is the order of the deployment.
   const chosen = modules.filter((module) => modulePaths.includes(module.path))

@@ -5,6 +5,8 @@ import { useAction, useData, useRuns, useShell, type Target } from '../lib/hooks
 import { Button, Dialog, Empty, Field, PageHeader, Problem, Waiting } from '../components/ui'
 import { ConfirmDeploy, RunView } from '../components/run'
 
+const runsAt = (file: ReceivedFile, profileId: number): boolean => file.places.some((place) => place.live && place.profileIds.includes(profileId))
+
 export function ReceivedFiles({ target }: { target: Target }): ReactNode {
   const { runs, finished } = useRuns()
   const { data, error } = useData(() => api.receivedList(), [finished])
@@ -44,16 +46,21 @@ export function ReceivedFiles({ target }: { target: Target }): ReactNode {
     {run && run.status !== 'SUCCESS' && <RunView run={run} />}
     {data.length === 0 ? (!run && <Empty title="No files yet">Paste the link you got, or choose a file you already downloaded. Nothing goes to a server until you confirm it.</Empty>) : (
       <table>
-        <thead><tr><th>File</th><th>What it is</th><th>Built</th><th>Received</th><th><span className="hidden">Action</span></th></tr></thead>
-        <tbody>{data.map((item) => (
-          <tr key={item.id}>
+        <thead><tr><th>File</th><th>What it is</th><th>Built</th><th>Received</th><th>Deployed</th><th><span className="hidden">Action</span></th></tr></thead>
+        <tbody>{data.map((item) => {
+          // Another place that surely fits can still get this file.
+          const done = item.fits.some((fit) => runsAt(item, fit.profileId)) && item.fits.every((fit) => fit.problem || fit.warning || runsAt(item, fit.profileId))
+          return <tr key={item.id}>
             <td><strong className="path">{item.artifactName}</strong><small>{megabytes(item.artifactSize)}{item.received.file !== item.artifactName && `, from ${item.received.file}`}</small></td>
             <td>{item.received.artifactId ?? 'Service unknown'}<small>{item.artifactBakedProfile ? `Client ${item.artifactBakedProfile}` : ''}</small></td>
             <td>{item.received.madeAt ? when(item.received.madeAt) : 'Unknown'}</td>
             <td>{when(item.startedAt)}<small>{item.received.link ? 'Google Drive' : 'From this PC'}</small></td>
-            <td className="end">{item.artifactAvailable ? <Button onClick={() => setOpen(item.id)}>Deploy</Button> : <span className="muted">No longer stored</span>}</td>
+            <td>{item.places.length === 0 ? <span className="muted">Not yet</span> : item.places.map((place) => <div key={place.place}><span className={`status ${place.live ? 'success' : 'cancelled'}`}>{place.live ? 'Deployed' : 'Replaced later'}</span><small>{place.serverName}, {when(place.at)}</small></div>)}</td>
+            <td className="end">{!item.artifactAvailable ? <span className="muted">No longer stored</span>
+              : done ? <Button disabled title="This file is deployed already. If somebody replaced it by hand, choose the same file again to deploy it once more.">Deployed</Button>
+                : <Button onClick={() => setOpen(item.id)}>Deploy</Button>}</td>
           </tr>
-        ))}</tbody>
+        })}</tbody>
       </table>
     )}
     {selected && <Destination file={selected} onClose={() => setOpen(null)} />}
@@ -72,6 +79,7 @@ function Destination({ file, onClose }: { file: ReceivedFile; onClose(): void })
   const setUp = (): void => go('profiles', { fileId: file.id })
   return (
     <Dialog title="Where does this file go?" onClose={onClose} actions={<><Button onClick={onClose}>Cancel</Button>
+      {allowed.length > 0 && <Button onClick={setUp}>Set up another place</Button>}
       {allowed.length > 0 ? <Button look="primary" disabled={!chosen} onClick={() => setConfirming(true)}>Continue</Button> : <Button look="primary" onClick={setUp}>Set up from server</Button>}</>}>
       <p>The file is ready on this PC. Nothing on the server has changed.</p>
       <dl className="facts">
@@ -84,9 +92,9 @@ function Destination({ file, onClose }: { file: ReceivedFile; onClose(): void })
       {allowed.length > 0
         ? <Field label="Deploy it to" wide><select value={profileId ?? ''} onChange={(event) => setProfileId(Number(event.target.value) || null)}>
           <option value="">Choose where to deploy</option>
-          {allowed.map((fit) => <option key={fit.profileId} value={fit.profileId}>{fit.name} on {fit.serverName}</option>)}
+          {allowed.map((fit) => <option key={fit.profileId} value={fit.profileId}>{fit.name} on {fit.serverName}{runsAt(file, fit.profileId) ? ', deployed already' : ''}</option>)}
         </select></Field>
-        : <p>{file.fits.length === 0 ? 'You have no deployment profile yet.' : 'None of your deployment profiles is for this file.'} Create the right one with "Set up from server". You come back to this file afterwards. The clone of its project must be under Projects first.</p>}
+        : <p>{file.fits.length === 0 ? 'You have no deployment profile yet.' : 'None of your deployment profiles is for this file.'} Create the right one with "Set up from server". You come back to this file afterwards. You do not need the project of the other developer on this PC.</p>}
       {refused.length > 0 && <details open={allowed.length === 0}><summary>{refused.length === 1 ? '1 other place does not fit' : `${refused.length} other places do not fit`}</summary>
         <ul className="refused">{refused.map((fit) => <li key={fit.profileId}><strong>{fit.name}</strong> {fit.problem}</li>)}</ul></details>}
       {confirming && chosen && <ConfirmDeploy profileIds={[chosen.profileId]} buildId={file.id} doubt={chosen.warning} action="Deploy" onCancel={() => setConfirming(false)}

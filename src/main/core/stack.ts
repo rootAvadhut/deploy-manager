@@ -41,8 +41,8 @@ export async function moduleViews(projectPath: string): Promise<ModuleView[]> {
   return [{ mavenProfiles: [], modules: plain.modules }, ...others]
 }
 
-/** Reads every service of one stack and says which local module builds it. Changes nothing on the server. */
-export async function readStack(ssh: SshSession, stack: RemoteStack, projectPath: string): Promise<StackService[]> {
+/** Reads every service of one stack and says which local module builds it, when a clone is given. Changes nothing on the server. */
+export async function readStack(ssh: SshSession, stack: RemoteStack, projectPath: string | null): Promise<StackService[]> {
   const config = await ssh.exec(composeCommand(stack, 'config', '--format', 'json'))
   // Only stderr may be shown: stdout contains the environment values of every service.
   if (config.code !== 0) throw new UserError(`Docker Compose could not read the project: ${config.stderr.trim().split('\n').slice(-3).join('\n')}`)
@@ -55,7 +55,7 @@ export async function readStack(ssh: SshSession, stack: RemoteStack, projectPath
   const text = files.length === 0 ? '' : await ssh.must(`for f in ${files.map(sh).join(' ')}; do printf '\\n%s%s\\n' ${sh(mark)} "$f"; cat -- "$f" 2>/dev/null; done; true`, 'Could not read the Dockerfiles')
   const dockerfiles = new Map(text.split(mark).slice(1).map((part) => { const end = part.indexOf('\n'); return [part.slice(0, end < 0 ? undefined : end).trim(), end < 0 ? '' : part.slice(end + 1)] }))
 
-  const views = await moduleViews(projectPath)
+  const views = projectPath === null ? null : await moduleViews(projectPath)
   return services.map(([name, service]) => {
     const container = containers.find((item) => item.composeService === name)
     const row: StackService = {
@@ -66,6 +66,6 @@ export async function readStack(ssh: SshSession, stack: RemoteStack, projectPath
     const copied = copiedArtifacts(dockerfiles.get(dockerfileOf(service)) ?? '')
     if (copied.length !== 1) return { ...row, problem: copied.length === 0 ? 'Its Dockerfile does not name a JAR or WAR.' : `Its Dockerfile copies several files: ${copied.join(', ')}.` }
     const path = posix.resolve(service.context, copied[0]!)
-    return { ...row, remoteDirectory: posix.dirname(path), remoteFileName: posix.basename(path), ...matchModule(posix.basename(path), posix.basename(service.context), views) }
+    return { ...row, remoteDirectory: posix.dirname(path), remoteFileName: posix.basename(path), ...(views && matchModule(posix.basename(path), posix.basename(service.context), views)) }
   })
 }

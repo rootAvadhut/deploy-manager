@@ -66,24 +66,67 @@ describe('Person A and person B work on one server', () => {
   let window: Awaited<ReturnType<typeof openWindow>>
   let app: ReturnType<typeof spawn>
   let ids: { orders: number; billing: number }
+  let server: { id: number }
   beforeAll(async () => {
     // Person B uses the real app window, with its own data and its own clone.
     const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env
     app = spawn('xvfb-run', ['-a', 'node_modules/electron/dist/electron', '.', '--no-sandbox', '--remote-debugging-port=9333', '--inspect=9334'], { env: { ...env, ComSpec, XDG_CONFIG_HOME: tempDir() }, stdio: 'inherit', detached: true })
     window = await openWindow()
     await window.api('settingsSave', { ...(await window.api('settingsGet')), mavenHome })
-    const [project] = await window.api('projectsRegister', [clone()])
-    const server = await window.api('serversSave', serverInput({ authMethod: 'KEY', privateKeyPath: join(apps, 'key') }))
+    server = await window.api('serversSave', serverInput({ authMethod: 'KEY', privateKeyPath: join(apps, 'key') }))
     await window.api('serversTrust', server.id, (await window.api('serversTest', server.id)).fingerprint)
+  })
+  const addClone = async (): Promise<void> => {
+    const [project] = await window.api('projectsRegister', [clone()])
     const save = async (service: string): Promise<number> => {
       const { id: _id, projectName: _a, projectPath: _b, serverName: _c, ...profile } = composeProfile({ ...placeOf(service), projectId: project.id, serverId: server.id })
       return (await window.api('profilesSave', profile)).id
     }
     ids = { orders: await save('orders-service'), billing: await save('billing-service') }
-  })
+  }
   afterAll(() => { try { process.kill(-app.pid!) } catch { /* It is closed already. */ } })
 
+  it('lets B deploy a file of another developer without having the project, and shows that it is deployed', async () => {
+    await window.click('Received Files')
+    await window.api('receivedStart', { path: join(apps, 'two', 'acme-orders-service.jar') })
+    await window.click('Deploy')
+    await window.click('Set up from server')
+    await window.until('You do not need the project')
+    for (let turn = 0; !(await window.run("[...document.querySelectorAll('dialog option')].some((item) => item.value === 'docker:acme')")); turn++) { expect(turn, 'the stack is found').toBeLessThan(100); await sleep(200) }
+    await window.type('What runs there', 'docker:acme')
+    await window.click('Create 1 profile')
+    const [profile] = await window.api('profilesList')
+    expect(profile).toMatchObject({ projectId: null, modulePath: 'orders-service', composeService: 'orders-service', remoteDirectory: '/root/acme/orders-service', remoteFileName: 'acme-orders-service.jar' })
+    expect(await window.api('projectsList')).toEqual([])
+    await window.click('Continue')
+    await window.until('What changes on the live site')
+    if (await window.run("document.body.innerText.includes('I checked')")) await window.tick('I checked', true)
+    await window.click('Deploy')
+    await window.until('Succeeded', 240)
+    expect(await answer(ORDERS)).toBe('two')
+    await window.click('Received Files')
+    await window.until('Test server, ')
+    expect(await window.canClick('Deploy'), 'it cannot be deployed twice').toBe(false)
+    expect(await window.canClick('Deployed')).toBe(false)
+
+    // Another service is refused, although no clone says what belongs there.
+    const wrong = await window.api('receivedStart', { path: join(apps, 'two', 'acme-billing-service.jar') })
+    for (let turn = 0; !(await window.api('receivedList')).some((item: { artifactName: string }) => item.artifactName === 'acme-billing-service.jar'); turn++) { expect(turn, wrong.title).toBeLessThan(100); await sleep(200) }
+    const files = await window.api('receivedList')
+    expect(files.find((item: { artifactName: string }) => item.artifactName === 'acme-billing-service.jar').fits[0].problem).toContain('It deploys "orders-service"')
+
+    const [last] = await window.api('deploymentsList')
+    await window.api('runsRollback', last.id, null)
+    for (let turn = 0; (await window.api('deploymentsList'))[0].status !== 'SUCCESS' || (await window.api('deploymentsList'))[0].kind !== 'ROLLBACK'; turn++) { expect(turn, 'the rollback ends').toBeLessThan(400); await sleep(500) }
+    expect(await answer(ORDERS)).toBe('one')
+    await window.click('Received Files')
+    await window.until('Replaced later')
+    expect(window.problems).toEqual([])
+    await window.api('profilesRemove', profile.id)
+  })
+
   it('shows B who is deploying a service, while B reads logs and deploys another one', async () => {
+    await addClone()
     const { run, answer: choose } = await a.buildAndWait('two')
     await window.click('Build Manager')
     await window.tick('orders-service', true)

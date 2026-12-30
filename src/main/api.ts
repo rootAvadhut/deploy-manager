@@ -10,6 +10,9 @@ import { messageOf, UserError } from './core/errors'
 import { listBranches, readGitInfo, switchBranch } from './core/git'
 import type { HolderWatch } from './core/holders'
 import type { LogWatcher } from './core/logs'
+import type { Updates } from './updates'
+import { placeOf } from './core/deploy'
+import { fitsOf } from '@shared/fits'
 import { redact } from './core/redact'
 import { confirmationPhrase, RunManager } from './core/runs'
 import { sh, shJoin } from './core/shell'
@@ -26,6 +29,7 @@ export interface ApiDependencies {
   runs: RunManager
   logs: LogWatcher
   holders: HolderWatch
+  updates: Updates
   secretFor(serverId: number): string | null
   /** Where the keys are that this app made. */
   keysDir: string
@@ -56,7 +60,7 @@ async function readLog(path: string): Promise<string> {
   } finally { await file.close() }
 }
 
-export function createApi({ store, runs, logs, holders, secretFor, keysDir, ...ui }: ApiDependencies): Api {
+export function createApi({ store, runs, logs, holders, updates, secretFor, keysDir, ...ui }: ApiDependencies): Api {
   const withGit = async (project: StoredProject): Promise<Project> => {
     if (!existsSync(project.path)) return { ...project, git: null, status: 'MISSING', statusMessage: 'The folder no longer exists.' }
     try { return { ...project, git: await readGitInfo(project.path), status: 'READY', statusMessage: null } }
@@ -164,15 +168,14 @@ export function createApi({ store, runs, logs, holders, secretFor, keysDir, ...u
     serversWebApps: (id) => session(schemas.id.parse(id), listWebApps),
     serversStack: (id, projectId, stack) => {
       const wanted = schemas.stack.parse(stack)
-      const project = store.project(schemas.id.parse(projectId))
-      return session(schemas.id.parse(id), (ssh) => readStack(ssh, wanted, project.path))
+      const path = projectId === null ? null : store.project(schemas.id.parse(projectId)).path
+      return session(schemas.id.parse(id), (ssh) => readStack(ssh, wanted, path))
     },
 
     profilesList: async () => store.profiles(),
     profilesSave: async (input) => {
       const profile = schemas.profile.parse(input)
-      const project = store.project(profile.projectId)
-      if (!project.modules.some((module) => module.path === profile.modulePath)) throw new UserError('Choose a module of this project.')
+      if (profile.projectId !== null && !store.project(profile.projectId).modules.some((module) => module.path === profile.modulePath)) throw new UserError('Choose a module of this project.')
       store.server(profile.serverId)
       return store.saveProfile(profile)
     },
@@ -182,14 +185,16 @@ export function createApi({ store, runs, logs, holders, secretFor, keysDir, ...u
       const build = stored === null ? null : store.build(stored)
       const profiles = schemas.ids.parse(ids).map((id) => store.profile(id))
       const server = store.server(profiles[0]!.serverId)
-      const git = await readGitInfo(profiles[0]!.projectPath)
+      const git = profiles[0]!.projectId === null ? null : await readGitInfo(profiles[0]!.projectPath)
       const names = (list: typeof profiles): string => list.map((profile) => profile.name).join(', ')
       const [unsafe, weak] = [profiles.filter((profile) => !profile.autoRollback), profiles.filter((profile) => profile.healthType === 'RUNNING')]
       const warnings: string[] = []
       if (!build && git && git.dirtyFiles > 0) warnings.push(git.dirtyFiles === 1 ? 'This clone has 1 uncommitted file. It will be part of the build.' : `This clone has ${git.dirtyFiles} uncommitted files. They will be part of the build.`)
       if (build?.received) for (const fit of runs.fits(build)) if (profiles.some((profile) => profile.id === fit.profileId) && (fit.problem ?? fit.warning)) warnings.push((fit.problem ?? fit.warning)!)
       if (!build?.received) for (const profile of profiles) {
-        const last = store.deployments().find((item) => item.profileId === profile.id && item.status === 'SUCCESS')
+        // The file can have come through another profile of the same place.
+        const here = store.profiles().filter((item) => item.serverId === server.id && placeOf(item, server) === placeOf(profile, server)).map((item) => item.id)
+        const last = store.deployments().find((item) => item.profileId !== null && here.includes(item.profileId) && item.status === 'SUCCESS')
         if (last?.received) warnings.push(`${profile.name} now runs a file from another developer (${last.received.file}). If their code is not in your branch, this deployment removes it.`)
       }
       if (!server.hostFingerprint) warnings.push('This server is not trusted yet. Test the connection on the Servers screen first.')
@@ -227,12 +232,21 @@ export function createApi({ store, runs, logs, holders, secretFor, keysDir, ...u
     runsLog: async (runId) => runs.log(schemas.runId.parse(runId)),
     receivedStart: async (source) => runs.receive(schemas.received.parse(source)),
     receivedPick: () => ui.pickReceived(),
-    receivedList: async () => store.received().map((build) => ({ ...build, received: build.received!, fits: build.artifactAvailable ? runs.fits(build) : [] })),
+    receivedList: async () => {
+      const [places, profiles, projects] = [store.placesOf(), store.profiles(), store.projects()]
+      return store.received().map((build) => ({ ...build, received: build.received!, fits: build.artifactAvailable ? fitsOf(build, profiles, projects) : [], places: places.get(build.artifactSha256 ?? '') ?? [] }))
+    },
     buildsCompare: (buildId, profileId) => runs.compare(schemas.id.parse(buildId), schemas.id.parse(profileId)),
     buildsList: async () => store.builds(),
     buildsLog: (id) => readLog(runs.logPath('build', schemas.id.parse(id))),
     deploymentsList: async () => store.deployments(),
     deploymentsLog: (id) => readLog(runs.logPath('deployment', schemas.id.parse(id))),
+    updateGet: async () => updates.state,
+    updateCheck: () => updates.check(),
+    updateInstall: async () => {
+      if (runs.active) throw new UserError('Something is still running.', 'Update when it is finished.')
+      updates.install()
+    },
     deploymentsOldLog: async (id) => { const path = runs.oldLogPath(schemas.id.parse(id)); return existsSync(path) ? readLog(path) : null }
   }
 }

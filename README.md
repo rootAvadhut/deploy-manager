@@ -4,7 +4,7 @@ A Windows desktop app that builds Spring Boot projects and deploys them to Linux
 
 It works with Docker Compose services, Tomcat web apps, systemd services and your own restart commands. Nothing is installed on the server.
 
-> **Early version.** Deployments, the automatic rollback and Roll back are tested on real Linux servers that exist only for the test. On a live server only one Docker deployment has run so far. Try your own setup on a test server first.
+> **Early version.** Deployments, the automatic rollback and Roll back are tested on real Linux servers that exist only for the test. On live servers a few Docker and Tomcat deployments and one Roll back have run so far. Try your own setup on a test server first.
 
 ## What has been verified
 
@@ -17,8 +17,10 @@ It works with Docker Compose services, Tomcat web apps, systemd services and you
 | Two services in one run, and a connection lost during a restart | Tested on test servers with Docker Compose |
 | Two people on the same server at the same time | Tested on test servers with two copies of the app |
 | Installing a new version over an old one | Tested on Windows, from 0.2.0. Settings, projects, servers, profiles and the saved password stay |
-| Docker deployment on a live server | Worked once |
-| Tomcat or systemd deployment, automatic rollback and Roll back on a live server | **Never run** |
+| A file from another developer, without having the project | Tested on a test server in the app window. On a live server only the steps before the deployment were checked |
+| The app updates itself | Tested on Windows with an installed app and a newer version |
+| Docker and Tomcat deployment, and Roll back of a Docker service, on a live server | Worked a few times |
+| systemd deployment and automatic rollback on a live server | **Never run** |
 | Checks before a deployment, comparing files, logs of six services at once | Verified on a live server, read-only |
 | Download from a real Google Drive link | **Not tested** |
 | Gradle projects | Detected, but a build was **never tried on a real one** |
@@ -28,6 +30,8 @@ The test servers are Linux machines of GitHub with a real SSH server, Docker, To
 ## Install
 
 Download `Deploy-Manager-Setup-<version>.exe` from the [latest release](https://github.com/rootAvadhut/deploy-manager/releases/latest) and run it. Windows may show a SmartScreen warning because the installer is not signed. GitHub builds it from the public code and shows its SHA-256 checksum next to the file.
+
+From version 0.3.0 on the app updates itself. It looks for a new version when it starts and every 4 hours, and downloads it by itself. Press **Update** at the bottom of the menu to install it at once. Otherwise it is installed when you close the app. Nothing is installed while a build or deployment runs. Older versions need this installer once more.
 
 You need 64-bit Windows and Git. To build your projects, the PC also needs a JDK and Maven. The app finds them by itself. You can choose others in Settings.
 
@@ -69,7 +73,10 @@ Someone without server access builds the JAR or WAR, zips it and shares it on Go
 1. **Received Files:** download the ZIP in your browser and press Choose a ZIP, JAR or WAR. If the link is open to everyone, you can paste it instead. Such files often contain passwords, so ask the developer not to share them with everyone.
 2. The app unzips it, checks every byte and shows which service and client it is for.
 3. Press Deploy. Only the places that fit can be chosen.
-4. Read the comparison with the live file. It names what is new, changed and missing.
+4. The first time, press Set up from server and choose what the file replaces. You do not need the project of the other developer on your PC.
+5. Read the comparison with the live file. It names what is new, changed and missing.
+
+The list shows where each file is deployed. The Deploy button is off while a file is the newest one in every place it fits. The app knows only its own deployments. If somebody replaced the file by hand, choose the same file again to deploy it once more.
 
 | The app finds | What happens |
 |---|---|

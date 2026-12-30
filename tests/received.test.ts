@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Received } from '@shared/types'
-import { driveProblem, fitsOf, nameFromHeader, parseDriveLink, safeName } from '../src/main/core/received'
+import { fitsOf } from '../src/shared/fits'
+import { driveProblem, nameFromHeader, parseDriveLink, safeName } from '../src/main/core/received'
 import type { ArtifactFacts, ZipEntry } from '../src/main/core/artifact'
 import { differences, judge, settingsIn } from '../src/main/core/compare'
 import { composeProfile } from './helpers'
@@ -70,6 +71,18 @@ describe('Where a received file may go', () => {
   it('refuses the same service of another product, even when no clone of that product is known', () => {
     const [globex] = fitsOf({ artifactName: 'acme-onboarding-service-14-12-26-1620.jar', artifactBakedProfile: null, received: received('onboarding-service', []) }, [composeProfile({ modulePath: 'onboarding-service', remoteFileName: 'globex-onboarding-service.jar' })], [])
     expect(globex!.problem).toMatch(/It runs globex-onboarding-service.jar/)
+  })
+  it('knows where a file belongs without a clone', () => {
+    const bare = [composeProfile({ projectId: null, projectPath: '', modulePath: 'crm-api', remoteFileName: 'shop.war', expectedSpringProfile: 'clientone' })]
+    const one = (artifactName: string, service: string, client: string | null) => fitsOf({ artifactName, artifactBakedProfile: client, received: received(service, []) }, bare, [])[0]!
+    expect(one('crm-api-clientone-30-12.war', 'crm-api', 'clientone')).toMatchObject({ problem: null, warning: null })
+    expect(one('crm-api.war', 'crm-api', 'clienttwo').problem).toMatch(/clienttwo/)
+    expect(one('hrms.war', 'hrms', 'clientone').problem).toMatch(/It deploys "crm-api"/)
+  })
+  it('refuses the neighbour of the right service, when only the server tells the names', () => {
+    const bare = ['acme-orders-service.jar', 'acme-billing-service.jar'].map((remoteFileName) => composeProfile({ projectId: null, projectPath: '', modulePath: 'orders-service', remoteFileName }))
+    const found = fitsOf({ artifactName: 'acme-orders-service.jar', artifactBakedProfile: null, received: received('orders-service', []) }, bare, [])
+    expect(found.map((fit) => fit.problem)).toEqual([null, expect.stringMatching(/It runs acme-billing-service.jar/)])
   })
   it('warns when nothing proves the product', () => {
     expect(fits('build.jar', 'onboarding-service')[1]!.warning).toMatch(/does not prove/)

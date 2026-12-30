@@ -13,6 +13,7 @@ import { SshSession } from './core/ssh'
 import { openDatabase } from './db/database'
 import { Store } from './db/store'
 import { decryptSecret } from './secrets'
+import { Updates } from './updates'
 import { problems } from './validation'
 
 const devUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL']
@@ -52,8 +53,9 @@ function start(): void {
     profile: (id) => store.profile(id), connect,
     secrets: (serverId) => { const secret = secretFor(serverId); return secret ? [secret] : [] }, emit: (update) => send('logs:update', update)
   })
+  const updates = new Updates((state) => send('app:update', state))
   const api = createApi({
-    store, runs, logs, holders: new HolderWatch({ store, connect }), secretFor, keysDir: join(app.getPath('userData'), 'keys'),
+    store, runs, logs, updates, holders: new HolderWatch({ store, connect }), secretFor, keysDir: join(app.getPath('userData'), 'keys'),
     pickDirectory: async () => (await dialog.showOpenDialog(window!, { properties: ['openDirectory'] })).filePaths[0] ?? null,
     pickFile: async () => (await dialog.showOpenDialog(window!, { properties: ['openFile', 'showHiddenFiles'] })).filePaths[0] ?? null,
     pickReceived: async () => (await dialog.showOpenDialog(window!, { properties: ['openFile'], defaultPath: app.getPath('downloads'), filters: [{ name: 'ZIP, JAR or WAR', extensions: ['zip', 'jar', 'war'] }, { name: 'All files', extensions: ['*'] }] })).filePaths[0] ?? null,
@@ -95,6 +97,7 @@ function start(): void {
     window.on('closed', () => { window = null; logs.set([]) })
   }
   open()
+  window!.webContents.once('did-finish-load', () => updates.start())
   app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus() } })
   app.on('will-quit', () => store.db.close())
 }

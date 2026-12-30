@@ -68,4 +68,6 @@ jobs:
         run: |
           curl -sSfLO "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.2.0/Deploy-Manager-Setup-0.2.0.exe"
           version=$(node -p "require('./package.json').version")
-          node tests/e2e/update.mjs Deploy-Manager-Setup-0.2.0.exe "dist/Deploy-Manager-Setup-$version.exe" "$version"
+          # The same code with a higher version, so the installed app finds something newer.
+          npx electron-builder --win --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=dist/next
+          node tests/e2e/update.mjs Deploy-Manager-Setup-0.2.0.exe "dist/Deploy-Manager-Setup-$version.exe" "$version" dist/next

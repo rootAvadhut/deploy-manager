@@ -26,3 +26,5 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+# The installed app looks here for new versions.
+publish: { provider: github, owner: rootAvadhut, repo: deploy-manager }

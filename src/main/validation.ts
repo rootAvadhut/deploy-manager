@@ -50,7 +50,7 @@ export const schemas = {
     defaultDirectory: optionalChecked((value) => remotePath(value, 'The default folder')), environment, useSudo: z.boolean(), secret: z.string().max(2000).optional()
   }).refine((server) => server.authMethod !== 'KEY' || server.privateKeyPath, 'Choose the private key file'),
   profile: z.object({
-    id: id.optional(), name: required('Name', 100), projectId: id, modulePath: text(300), serverId: id, environment,
+    id: id.optional(), name: required('Name', 100), projectId: z.union([id, z.null()]), modulePath: text(300), serverId: id, environment,
     deploymentType: z.enum(['DOCKER_COMPOSE', 'TOMCAT', 'SYSTEMD', 'CUSTOM']),
     remoteDirectory: checked((value) => remotePath(value, 'The remote folder')), remoteFileName: checked((value) => remoteFileName(value.trim())),
     uploadDirectory: optionalChecked((value) => remotePath(value, 'The upload folder')),

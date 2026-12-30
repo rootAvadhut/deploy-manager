@@ -32,10 +32,10 @@ export function Dashboard(): ReactNode {
           <tbody>{targets.map(({ profile, project, last }) => (
             <tr key={profile.id}>
               <td><strong>{profile.name}</strong></td>
-              <td>{profile.projectName}<small>{project?.git?.branch ?? 'no branch'}{project?.git?.dirtyFiles ? `, ${project.git.dirtyFiles} uncommitted` : ''}</small></td>
+              <td>{profile.projectName}<small>{profile.projectId === null ? 'only received files' : project?.git?.branch ?? 'no branch'}{project?.git?.dirtyFiles ? `, ${project.git.dirtyFiles} uncommitted` : ''}</small></td>
               <td>{profile.serverName} <EnvironmentTag value={profile.environment} /></td>
               <td>{last ? <><StatusTag value={last.status} /><small>{last.kind === 'ROLLBACK' ? 'Rollback, ' : ''}{when(last.startedAt)}</small></> : <span className="muted">Never</span>}</td>
-              <td className="end"><Button look="primary" onClick={() => go('build', { profileId: profile.id })}>Build & Deploy</Button></td>
+              <td className="end">{profile.projectId === null ? <Button onClick={() => go('received')}>Received Files</Button> : <Button look="primary" onClick={() => go('build', { profileId: profile.id })}>Build & Deploy</Button>}</td>
             </tr>
           ))}</tbody>
         </table>

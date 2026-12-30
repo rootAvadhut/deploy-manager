@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { API_METHODS, type EventMap } from '@shared/types'
 
-const EVENTS: (keyof EventMap)[] = ['run:state', 'run:log', 'logs:update']
+const EVENTS: (keyof EventMap)[] = ['run:state', 'run:log', 'logs:update', 'app:update']
 
 contextBridge.exposeInMainWorld('deployManager', {
   api: Object.fromEntries(API_METHODS.map((method) => [method, (...args: unknown[]) => ipcRenderer.invoke(`api:${method}`, ...args)])),
