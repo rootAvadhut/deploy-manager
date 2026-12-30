@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Download, FolderGit2, Hammer, History, Inbox, LayoutDashboard, Moon, ScrollText, Route, Server, Settings as Cog, Sun, X } from 'lucide-react'
+import { CircleHelp, Download, FolderGit2, Hammer, History, Inbox, LayoutDashboard, Moon, ScrollText, Route, Server, Settings as Cog, Sun, X } from 'lucide-react'
 import type { RunState, Settings } from '@shared/types'
 import { api, textOf } from './lib/client'
 import { RunsProvider, ShellContext, useRuns, useShell, useUpdate, type Page, type Target } from './lib/hooks'
@@ -17,7 +17,7 @@ import { SettingsPage } from './pages/Settings'
 
 const NAV: [Page, string, typeof Server][] = [
   ['dashboard', 'Dashboard', LayoutDashboard], ['projects', 'Projects', FolderGit2], ['build', 'Build Manager', Hammer], ['received', 'Received Files', Inbox], ['servers', 'Servers', Server],
-  ['profiles', 'Deployment Profiles', Route], ['logs', 'Logs', ScrollText], ['history', 'Deployment History', History], ['settings', 'Settings', Cog]
+  ['profiles', 'Deployment Profiles', Route], ['logs', 'Logs', ScrollText], ['history', 'Deployment History', History], ['settings', 'Settings', Cog], ['help', 'Help', CircleHelp]
 ]
 
 interface Toast { id: number; text: string; kind: 'good' | 'bad' }
@@ -49,7 +49,9 @@ export function App(): ReactNode {
   const page = {
     dashboard: () => <Dashboard />, projects: () => <Projects />, build: () => <BuildManager target={place.target} />, received: () => <ReceivedFiles target={place.target} />, servers: () => <Servers />,
     profiles: () => <Profiles target={place.target} />, logs: () => <Logs target={place.target} />, history: () => <HistoryPage target={place.target} />,
-    settings: () => (settings ? <SettingsPage settings={settings} onSave={saveSettings} /> : null)
+    settings: () => (settings ? <SettingsPage settings={settings} onSave={saveSettings} /> : null),
+    // A page of its own without any access to the app. It is the same file that people can open in a browser.
+    help: () => <iframe className="help" src="guide.html" title="User guide" sandbox="allow-scripts" />
   }[place.page]
 
   return (

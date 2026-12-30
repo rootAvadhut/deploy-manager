@@ -34,6 +34,7 @@ nav button:hover { background: var(--raised); color: var(--ink); }
 nav button.current { background: var(--raised); color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--action); }
 nav button.update { background: var(--action); color: var(--action-ink); font-weight: 600; }
 main { overflow: auto; padding: 24px 28px 40px; display: flex; flex-direction: column; gap: 22px; }
+.help { flex: 1; min-height: 0; margin: -24px -28px -40px; border: 0; }
 main > section { display: flex; flex-direction: column; gap: 10px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .page-header input { width: 260px; }

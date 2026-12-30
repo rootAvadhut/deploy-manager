@@ -83,6 +83,12 @@ try {
     await works(before.servers[0].id)
   })
 
+  await check('shows the user guide on the Help page', async () => {
+    await app.click('Help')
+    // The guide is a page of its own, so only the list of pages knows whether it really opened.
+    for (let turn = 0; !(await (await fetch('http://127.0.0.1:9333/json')).json()).some((page) => page.type === 'iframe' && page.url.endsWith('/guide.html')); turn++) { assert(turn < 50, 'the guide did not open'); await sleep(200) }
+  })
+
   await check('replaces a saved password with a key when the person presses the button', async () => {
     await app.click('Servers')
     await app.click('Test connection')

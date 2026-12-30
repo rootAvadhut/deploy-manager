@@ -113,7 +113,7 @@ export function useUpdate(): UpdateState | null {
   return state
 }
 
-export type Page = 'dashboard' | 'projects' | 'build' | 'received' | 'servers' | 'profiles' | 'logs' | 'history' | 'settings'
+export type Page = 'dashboard' | 'projects' | 'build' | 'received' | 'servers' | 'profiles' | 'logs' | 'history' | 'settings' | 'help'
 /** `fileId` is a received file. On the profiles page it means that this file still needs a place to go. */
 export interface Target { /** Services whose logs should be opened. */ profileIds?: number[]; projectId?: number; modulePath?: string; profileId?: number; runId?: string; deploymentId?: number; fileId?: number }
 interface Shell { go(page: Page, target?: Target): void; notify(text: string, kind?: 'good' | 'bad'): void; clearErrors(): void }
